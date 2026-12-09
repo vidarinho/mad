@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0E1116">
+  <title>Score tracker</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="banner" class="banner" role="status" hidden>
+    <span aria-hidden="true">&#9888;</span>
+    <span>Not saving. Scores will be lost when you close this page.</span>
+  </div>
+
+  <header class="app-header">
+    <img src="header.jpg" alt="MAD, 12. desember" width="1536" height="1024" decoding="async">
+  </header>
+
+  <main id="app"></main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <nav class="tabbar" aria-label="Main">
+    <button type="button" class="tab" data-tab="top">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+      <span>Top list</span>
+    </button>
+    <button type="button" class="tab" data-tab="games">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+      <span>Games</span>
+    </button>
+    <button type="button" class="tab" data-tab="players">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+      <span>Players</span>
+    </button>
+  </nav>
+
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
+  <dialog id="confirm" class="confirm" aria-labelledby="confirm-title"></dialog>
+
+  <noscript><p class="noscript">This app needs JavaScript.</p></noscript>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

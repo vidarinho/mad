@@ -1,0 +1,2 @@
+- 2026-12-09 | 001-score-tracker-v1 | designer | impeccable skill not available in the skill list; designed without it
+- 2026-12-09 | 001-score-tracker-v1 | product-manager, qa | Environment header says 'Is a git repository: false' (stale, from before git init); QA skipped git status/diff because of it

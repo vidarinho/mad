@@ -1,0 +1,125 @@
+// Pure state functions and input validation. No DOM, no storage.
+// Every change function returns a new state and never mutates its input.
+
+export const STATE_VERSION = 1;
+export const MAX_NAME_LENGTH = 24;
+
+export function createEmptyState() {
+  return { version: STATE_VERSION, participants: [], activities: [], entries: [] };
+}
+
+export function defaultMakeId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+export function normalizeName(raw) {
+  return String(raw ?? '').trim();
+}
+
+function addNamed(state, key, rawName, makeId) {
+  const name = normalizeName(rawName);
+  if (name === '') return { ok: false, error: 'empty' };
+  if (name.length > MAX_NAME_LENGTH) return { ok: false, error: 'too-long' };
+  const lower = name.toLocaleLowerCase();
+  if (state[key].some((item) => item.name.toLocaleLowerCase() === lower)) {
+    return { ok: false, error: 'duplicate' };
+  }
+  const item = { id: makeId(), name };
+  return { ok: true, state: { ...state, [key]: [...state[key], item] }, item };
+}
+
+export function addParticipant(state, rawName, makeId = defaultMakeId) {
+  return addNamed(state, 'participants', rawName, makeId);
+}
+
+export function addActivity(state, rawName, makeId = defaultMakeId) {
+  return addNamed(state, 'activities', rawName, makeId);
+}
+
+// Whole numbers 0 or more, digits only. Returns a number or null.
+export function parsePoints(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+export function canRecordPoints(state) {
+  return state.participants.length > 0 && state.activities.length > 0;
+}
+
+export function addEntry(
+  state,
+  { participantId, activityId, rawPoints },
+  makeId = defaultMakeId,
+  now = Date.now,
+) {
+  if (!state.participants.some((p) => p.id === participantId)) {
+    return { ok: false, error: 'no-participant' };
+  }
+  if (!state.activities.some((a) => a.id === activityId)) {
+    return { ok: false, error: 'no-activity' };
+  }
+  const points = parsePoints(rawPoints);
+  if (points === null) return { ok: false, error: 'invalid-points' };
+  const entry = { id: makeId(), participantId, activityId, points, createdAt: now() };
+  return {
+    ok: true,
+    state: { ...state, entries: [...state.entries, entry] },
+    entry,
+    undo: { type: 'add', entryId: entry.id },
+  };
+}
+
+export function updateEntry(state, entryId, rawPoints) {
+  const old = state.entries.find((e) => e.id === entryId);
+  if (!old) return { ok: false, error: 'no-entry' };
+  const points = parsePoints(rawPoints);
+  if (points === null) return { ok: false, error: 'invalid-points' };
+  const entry = { ...old, points };
+  return {
+    ok: true,
+    state: { ...state, entries: state.entries.map((e) => (e.id === entryId ? entry : e)) },
+    entry,
+    undo: { type: 'edit', entryId, points: old.points },
+  };
+}
+
+export function deleteEntry(state, entryId) {
+  const index = state.entries.findIndex((e) => e.id === entryId);
+  if (index === -1) return { ok: false, error: 'no-entry' };
+  const entry = state.entries[index];
+  return {
+    ok: true,
+    state: { ...state, entries: state.entries.filter((e) => e.id !== entryId) },
+    entry,
+    undo: { type: 'delete', entry, index },
+  };
+}
+
+// Reverses one add, edit or delete using the `undo` value that it returned.
+export function applyUndo(state, undo) {
+  switch (undo?.type) {
+    case 'add':
+      return { ...state, entries: state.entries.filter((e) => e.id !== undo.entryId) };
+    case 'edit':
+      return {
+        ...state,
+        entries: state.entries.map((e) => (e.id === undo.entryId ? { ...e, points: undo.points } : e)),
+      };
+    case 'delete': {
+      if (state.entries.some((e) => e.id === undo.entry.id)) return state;
+      const entries = [...state.entries];
+      entries.splice(Math.min(undo.index, entries.length), 0, undo.entry);
+      return { ...state, entries };
+    }
+    default:
+      return state;
+  }
+}
+
+// Clears all scores. With keepLists the players and games stay; without it everything goes.
+export function newNight(state, { keepLists }) {
+  if (keepLists) return { ...state, entries: [] };
+  return createEmptyState();
+}

@@ -1,0 +1,15 @@
+{
+  "name": "mad-score-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A browser-only score tracker for a night of bar games.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node scripts/serve.js",
+    "package": "node scripts/package.js"
+  }
+}
