@@ -1,11 +1,11 @@
 // Pure state functions and input validation. No DOM, no storage.
 // Every change function returns a new state and never mutates its input.
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 export const MAX_NAME_LENGTH = 24;
 
 export function createEmptyState() {
-  return { version: STATE_VERSION, participants: [], activities: [], entries: [] };
+  return { version: STATE_VERSION, participants: [], activities: [], entries: [], expenses: [] };
 }
 
 export function defaultMakeId() {
@@ -120,8 +120,8 @@ export function applyUndo(state, undo) {
   }
 }
 
-// Clears all scores. With keepLists the players and games stay; without it everything goes.
+// Clears all scores and expenses. With keepLists the players and games stay; without it everything goes.
 export function newNight(state, { keepLists }) {
-  if (keepLists) return { ...state, entries: [] };
+  if (keepLists) return { ...state, entries: [], expenses: [] };
   return createEmptyState();
 }

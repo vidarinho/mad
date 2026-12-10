@@ -14,6 +14,7 @@ import {
   updateEntry,
   MAX_NAME_LENGTH,
 } from '../app/model.js';
+import { addExpense } from '../app/expenses.js';
 import { build, counter } from './helpers.js';
 
 test('normalizeName trims both ends', () => {
@@ -206,4 +207,23 @@ test('newNight with keepLists clears scores only', () => {
 test('newNight without keepLists clears everything', () => {
   const state = build(['Ola'], ['Darts'], [['Ola', 'Darts', 3]]);
   assert.deepEqual(newNight(state, { keepLists: false }), createEmptyState());
+});
+
+test('newNight clears expenses in both choices (AC25, AC26)', () => {
+  let state = build(['Ola', 'Per'], ['Darts'], [['Ola', 'Darts', 3]]);
+  state = addExpense(state, { payerId: 'p-Ola', rawAmount: '300', what: 'Pizza', sharerIds: ['p-Ola', 'p-Per'] }).state;
+  assert.equal(state.expenses.length, 1);
+
+  const kept = newNight(state, { keepLists: true });
+  assert.deepEqual(kept.expenses, []);
+  assert.deepEqual(kept.entries, []);
+  assert.deepEqual(kept.participants, state.participants);
+  assert.deepEqual(kept.activities, state.activities);
+  assert.equal(state.expenses.length, 1, 'input state is not mutated');
+
+  assert.deepEqual(newNight(state, { keepLists: false }), createEmptyState());
+});
+
+test('the empty state has no expenses', () => {
+  assert.deepEqual(createEmptyState().expenses, []);
 });

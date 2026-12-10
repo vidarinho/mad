@@ -2,6 +2,7 @@
 
 import { h } from './dom.js';
 import { nameError } from './copy.js';
+import { computeSettlement, expenseTitle, formatAmount, paidTotals } from './expenses.js';
 import { plural, relativeTime } from './format.js';
 import {
   computeLeaderboard,
@@ -236,7 +237,7 @@ export function gameView({ state, ui, actions }) {
 
 export function playersView({ state, ui, actions }) {
   const players = [...state.participants].sort(byName);
-  const canClear = state.participants.length + state.activities.length + state.entries.length > 0;
+  const canClear = state.participants.length + state.activities.length + state.entries.length + state.expenses.length > 0;
   return h(
     'section',
     {},
@@ -270,5 +271,154 @@ export function playersView({ state, ui, actions }) {
         { class: 'new-night' },
         h('button', { type: 'button', class: 'btn destructive', onclick: actions.newNight }, 'New night'),
       ),
+  );
+}
+
+// h() builds HTML elements; the check icon needs the SVG namespace.
+function checkIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '32', height: '32', 'aria-hidden': 'true', focusable: 'false' })) {
+    svg.setAttribute(k, v);
+  }
+  const path = document.createElementNS(ns, 'path');
+  for (const [k, v] of Object.entries({
+    d: 'M5 12.5l4.5 4.5L19 7.5',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '3',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  })) {
+    path.setAttribute(k, v);
+  }
+  svg.append(path);
+  return svg;
+}
+
+function allSquare(hasExpenses) {
+  return h(
+    'div',
+    { class: 'all-square', role: 'status' },
+    checkIcon(),
+    h(
+      'div',
+      {},
+      h('p', { class: 'all-square-title' }, 'All square'),
+      h('p', { class: 'muted' }, hasExpenses ? 'Nobody owes anyone anything.' : 'Add an expense to see who owes whom.'),
+    ),
+  );
+}
+
+export function expensesView({ state, ui, actions }) {
+  const title = h('h1', { class: 'page-title' }, 'Expenses');
+  if (state.participants.length === 0) {
+    return h(
+      'section',
+      {},
+      title,
+      emptyState('No players yet', 'Add a player before you can record expenses.', {
+        label: 'Add players',
+        onClick: () => actions.goTab('players', 'player-name'),
+      }),
+    );
+  }
+  const players = [...state.participants].sort(byName);
+  const names = new Map(state.participants.map((p) => [p.id, p.name]));
+  const transfers = computeSettlement(state);
+  const paid = new Map(paidTotals(state).map((p) => [p.id, p.cents]));
+  const expenses = [...state.expenses].reverse();
+
+  const settle =
+    transfers.length === 0
+      ? allSquare(expenses.length > 0)
+      : h(
+          'ul',
+          { class: 'rows' },
+          transfers.map((t) =>
+            h(
+              'li',
+              {
+                class: 'row transfer',
+                'aria-label': `${names.get(t.from)} pays ${names.get(t.to)} ${formatAmount(t.cents)}`,
+              },
+              h(
+                'span',
+                { class: 'name', 'aria-hidden': 'true' },
+                h('strong', {}, names.get(t.from)),
+                h('span', { class: 'pays' }, ' pays '),
+                h('strong', {}, names.get(t.to)),
+              ),
+              h('span', { class: 'points', 'aria-hidden': 'true' }, formatAmount(t.cents)),
+            ),
+          ),
+        );
+
+  const paidList = h(
+    'ul',
+    { class: 'rows' },
+    players.map((p) => {
+      const cents = paid.get(p.id);
+      return h(
+        'li',
+        { class: `row${cents === 0 ? ' unscored' : ''}`, 'aria-label': `${p.name} paid ${formatAmount(cents)}` },
+        h('span', { class: 'name', 'aria-hidden': 'true' }, p.name),
+        h('span', { class: 'amount', 'aria-hidden': 'true' }, formatAmount(cents)),
+      );
+    }),
+  );
+
+  const list =
+    expenses.length === 0
+      ? h('p', { class: 'hint' }, 'No expenses yet. Tap Add expense when someone pays.')
+      : [
+          h('p', { class: 'hint' }, 'Tap an expense to change or delete it.'),
+          h(
+            'ul',
+            { class: 'rows' },
+            expenses.map((e) => {
+              const name = expenseTitle(e);
+              const payer = names.get(e.payerId) ?? '';
+              const sharers = plural(e.sharerIds.length, 'sharer');
+              return h(
+                'li',
+                {},
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: `row row-button expense-row${ui.highlight === e.id ? ' new' : ''}`,
+                    'data-focus': `expense-${e.id}`,
+                    'aria-label': `Edit expense: ${name}, ${formatAmount(e.amountCents)}, paid by ${payer}, ${sharers}`,
+                    onclick: () => actions.openEditExpense(e.id),
+                  },
+                  h(
+                    'span',
+                    { class: 'name stack', 'aria-hidden': 'true' },
+                    h('span', {}, name),
+                    h('span', { class: 'muted' }, `Paid by ${payer} · ${sharers}`),
+                  ),
+                  h('span', { class: 'amount', 'aria-hidden': 'true' }, formatAmount(e.amountCents)),
+                ),
+              );
+            }),
+          ),
+        ];
+
+  return h(
+    'section',
+    {},
+    title,
+    h(
+      'button',
+      { type: 'button', class: 'btn primary big add-expense', 'data-focus': 'add-expense', onclick: actions.openAddExpense },
+      'Add expense',
+    ),
+    h('h2', { class: 'section-title' }, 'Who owes whom'),
+    settle,
+    h('h2', { class: 'section-title' }, 'Paid in total'),
+    paidList,
+    h('h2', { class: 'section-title' }, 'Expenses'),
+    list,
   );
 }

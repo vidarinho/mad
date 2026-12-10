@@ -1,6 +1,7 @@
 // Load and save the whole state as one versioned JSON value (decision 002).
 // The storage object is passed in so tests can use a fake.
 
+import { MAX_AMOUNT_CENTS } from './expenses.js';
 import { createEmptyState, STATE_VERSION } from './model.js';
 
 export const STORAGE_KEY = 'mad-score-tracker';
@@ -17,14 +18,32 @@ const isEntry = (v) =>
   v.points >= 0 &&
   Number.isFinite(v.createdAt);
 
+const isExpense = (v) =>
+  v !== null &&
+  typeof v === 'object' &&
+  isText(v.id) &&
+  isText(v.payerId) &&
+  Number.isSafeInteger(v.amountCents) &&
+  v.amountCents > 0 &&
+  v.amountCents <= MAX_AMOUNT_CENTS &&
+  typeof v.what === 'string' &&
+  Array.isArray(v.sharerIds) &&
+  v.sharerIds.length > 0 &&
+  v.sharerIds.every(isText) &&
+  Number.isFinite(v.createdAt);
+
+// Version 1 (before expenses) is migrated to the current version with no expenses (decision 003).
 function parseState(text) {
   const data = JSON.parse(text);
-  if (data === null || typeof data !== 'object' || data.version !== STATE_VERSION) return null;
+  if (data === null || typeof data !== 'object') return null;
+  if (data.version !== STATE_VERSION && data.version !== 1) return null;
   const { participants, activities, entries } = data;
+  const expenses = data.version === 1 ? [] : data.expenses;
   if (!Array.isArray(participants) || !participants.every(isNamed)) return null;
   if (!Array.isArray(activities) || !activities.every(isNamed)) return null;
   if (!Array.isArray(entries) || !entries.every(isEntry)) return null;
-  return { version: STATE_VERSION, participants, activities, entries };
+  if (!Array.isArray(expenses) || !expenses.every(isExpense)) return null;
+  return { version: STATE_VERSION, participants, activities, entries, expenses };
 }
 
 // Never throws. Anything missing, broken or from another version gives an empty state.

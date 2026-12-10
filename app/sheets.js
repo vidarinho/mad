@@ -1,6 +1,8 @@
-// Bottom sheet (add and edit a score), confirm dialog and undo toast.
+// Bottom sheets (add and edit a score, add and edit an expense), confirm dialog and undo toast.
 
+import { expenseError } from './copy.js';
 import { h } from './dom.js';
+import { checkExpense, formatPlainAmount, MAX_WHAT_LENGTH } from './expenses.js';
 import { createPad, padAdd, padBackspace, padDigit } from './keypad.js';
 
 const sheet = () => document.getElementById('sheet');
@@ -90,6 +92,220 @@ export function openScoreSheet({ mode, playerName, gameName, initial = 0, onSave
   display.focus();
 }
 
+// mode 'add': all players ticked as sharers, nothing else filled in.
+// mode 'edit': starts from `expense`, with Delete.
+// players: the players to pick from, in the order to show them.
+// onSave({ payerId, rawAmount, what, sharerIds }) and onDelete() run after the sheet has closed.
+// Save checks the fields first; when something is wrong the sheet stays open and says what.
+export function openExpenseSheet({ mode, players, expense, onSave, onDelete }) {
+  const dialog = sheet();
+  if (dialog.open) return;
+  const editing = mode === 'edit';
+  let payerId = expense?.payerId ?? '';
+  const shared = new Set(expense ? expense.sharerIds : players.map((p) => p.id));
+  let dirty = false;
+  let attempted = false;
+  let alerted = false;
+
+  const title = h('h2', { id: 'sheet-title', class: 'sheet-title', tabindex: '-1' }, editing ? 'Edit expense' : 'Add expense');
+
+  const amountInput = h('input', {
+    id: 'expense-amount',
+    type: 'text',
+    class: 'field amount-field',
+    inputmode: 'decimal',
+    autocomplete: 'off',
+    enterkeyhint: 'done',
+    maxlength: '12',
+    placeholder: '0.00',
+    'aria-describedby': 'expense-amount-error',
+  });
+  amountInput.value = expense ? formatPlainAmount(expense.amountCents) : '';
+  const whatInput = h('input', {
+    id: 'expense-what',
+    type: 'text',
+    class: 'field',
+    maxlength: MAX_WHAT_LENGTH,
+    placeholder: 'e.g. Pizza',
+    autocomplete: 'off',
+    autocapitalize: 'sentences',
+    enterkeyhint: 'done',
+  });
+  whatInput.value = expense?.what ?? '';
+
+  const errorLine = (id) => h('p', { id, class: 'error', hidden: true });
+  const amountError = errorLine('expense-amount-error');
+  const payerError = errorLine('expense-payer-error');
+  const sharersError = errorLine('expense-sharers-error');
+  const summary = h('p', { class: 'muted', 'aria-live': 'polite' });
+
+  const payerInputs = players.map((p) =>
+    h('input', {
+      type: 'radio',
+      name: 'expense-payer',
+      value: p.id,
+      checked: p.id === payerId,
+      onchange: () => {
+        payerId = p.id;
+        dirty = true;
+        syncPayer();
+        refresh();
+      },
+    }),
+  );
+  const payerLabels = players.map((p, i) => h('label', { class: 'pick' }, payerInputs[i], h('span', {}, p.name)));
+  const payerGroup = h(
+    'fieldset',
+    { class: 'group', 'aria-describedby': 'expense-payer-error' },
+    h('legend', {}, 'Who paid'),
+    h('div', { class: 'picks' }, payerLabels),
+    payerError,
+  );
+
+  const sharerInputs = players.map((p) =>
+    h('input', {
+      type: 'checkbox',
+      value: p.id,
+      checked: shared.has(p.id),
+      onchange: (e) => {
+        if (e.target.checked) shared.add(p.id);
+        else shared.delete(p.id);
+        dirty = true;
+        syncSharers();
+        refresh();
+      },
+    }),
+  );
+  const toggleAll = h('button', {
+    type: 'button',
+    class: 'btn text',
+    onclick: () => {
+      const everyone = shared.size === players.length;
+      shared.clear();
+      if (!everyone) for (const p of players) shared.add(p.id);
+      dirty = true;
+      syncSharers();
+      refresh();
+    },
+  });
+  const sharerGroup = h(
+    'fieldset',
+    { class: 'group', 'aria-labelledby': 'expense-sharers-label', 'aria-describedby': 'expense-sharers-error' },
+    h('div', { class: 'group-head' }, h('span', { id: 'expense-sharers-label', class: 'group-label' }, 'Who shares it'), toggleAll),
+    summary,
+    h(
+      'div',
+      { class: 'options' },
+      players.map((p, i) => h('label', { class: 'option' }, sharerInputs[i], h('span', {}, p.name))),
+    ),
+    sharersError,
+  );
+
+  function syncPayer() {
+    payerLabels.forEach((label, i) => label.classList.toggle('selected', payerInputs[i].checked));
+  }
+  function syncSharers() {
+    sharerInputs.forEach((input, i) => {
+      input.checked = shared.has(players[i].id);
+    });
+    toggleAll.textContent = shared.size === players.length ? 'Untick all' : 'Tick all';
+    summary.textContent = shared.size === 0 ? 'Nobody shares this yet.' : `${shared.size} of ${players.length} share this.`;
+  }
+
+  const currentInput = () => ({
+    payerId,
+    rawAmount: amountInput.value,
+    what: whatInput.value,
+    sharerIds: [...shared],
+  });
+
+  // Shows or clears the message of each field. Messages only appear after the first Save.
+  function refresh(announce = false) {
+    const check = checkExpense(currentInput(), players);
+    const errors = check.ok ? {} : check.errors;
+    if (!attempted) return errors;
+    const show = (el, code, field) => {
+      el.hidden = !code;
+      el.textContent = code ? expenseError(field, code) : '';
+      if (code && announce) el.setAttribute('role', 'alert');
+      else el.removeAttribute('role');
+    };
+    show(amountError, errors.amount, 'amount');
+    show(payerError, errors.payer, 'payer');
+    show(sharersError, errors.sharers, 'sharers');
+    amountInput.setAttribute('aria-invalid', errors.amount ? 'true' : 'false');
+    payerGroup.classList.toggle('invalid', Boolean(errors.payer));
+    sharerGroup.classList.toggle('invalid', Boolean(errors.sharers));
+    summary.classList.toggle('error', Boolean(errors.sharers));
+    return errors;
+  }
+
+  function finish(callback) {
+    const input = currentInput();
+    dialog.close();
+    callback?.(input);
+  }
+
+  function save() {
+    attempted = true;
+    const errors = refresh(!alerted);
+    if (Object.keys(errors).length > 0) {
+      alerted = true;
+      if (errors.amount) amountInput.focus();
+      else if (errors.payer) payerInputs[0]?.focus();
+      else sharerInputs[0]?.focus();
+      return;
+    }
+    finish(onSave);
+  }
+
+  syncPayer();
+  syncSharers();
+
+  amountInput.addEventListener('input', () => {
+    dirty = true;
+    refresh();
+  });
+  whatInput.addEventListener('input', () => {
+    dirty = true;
+  });
+
+  dialog.replaceChildren(
+    title,
+    h('div', { class: 'group' }, h('label', { for: 'expense-amount', class: 'group-label' }, 'Amount'), h('div', { class: 'suffix-field' }, amountInput, h('span', { class: 'suffix', 'aria-hidden': 'true' }, 'kr')), amountError),
+    payerGroup,
+    h('div', { class: 'group' }, h('label', { for: 'expense-what', class: 'group-label' }, 'What for (optional)'), whatInput),
+    sharerGroup,
+    h(
+      'div',
+      { class: 'sheet-actions' },
+      h('button', { type: 'button', class: 'btn primary big', onclick: save }, editing ? 'Save change' : 'Save expense'),
+      editing && h('button', { type: 'button', class: 'btn destructive big', onclick: () => finish(() => onDelete()) }, 'Delete expense'),
+      h('button', { type: 'button', class: 'btn text', onclick: () => dialog.close() }, 'Cancel'),
+    ),
+  );
+
+  dialog.onkeydown = (e) => {
+    if (e.key !== 'Enter' || (e.target !== amountInput && e.target !== whatInput)) return;
+    e.preventDefault();
+    save();
+  };
+  // A stray tap outside must not throw away what was typed.
+  dialog.onclick = (e) => {
+    if (e.target !== dialog) return;
+    if (dirty) shake(dialog);
+    else dialog.close();
+  };
+  dialog.onclose = () => {
+    dialog.replaceChildren();
+    dialog.onkeydown = dialog.onclick = dialog.onclose = null;
+  };
+
+  dialog.showModal();
+  // Adding is about typing a number, so the keyboard may open. Editing starts at the title.
+  (editing ? title : amountInput).focus();
+}
+
 export function openNewNightDialog({ onConfirm }) {
   const dialog = confirmDialog();
   if (dialog.open) return;
@@ -100,13 +316,13 @@ export function openNewNightDialog({ onConfirm }) {
 
   dialog.replaceChildren(
     h('h2', { id: 'confirm-title', class: 'sheet-title' }, 'Start a new night?'),
-    h('p', {}, 'This clears all scores. This cannot be undone.'),
+    h('p', {}, 'This clears all scores and expenses. This cannot be undone.'),
     h(
       'fieldset',
       { class: 'options' },
       h('legend', {}, 'What to keep'),
-      option(keep, 'Keep players and games', 'Clear scores only'),
-      option(all, 'Clear everything', 'Players, games and scores'),
+      option(keep, 'Keep players and games', 'Clear scores and expenses'),
+      option(all, 'Clear everything', 'Players, games, scores and expenses'),
     ),
     h(
       'button',

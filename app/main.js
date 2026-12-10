@@ -9,9 +9,17 @@ import {
   newNight,
   updateEntry,
 } from './model.js';
+import {
+  addExpense,
+  applyExpenseUndo,
+  deleteExpense,
+  expenseTitle,
+  formatAmount,
+  updateExpense,
+} from './expenses.js';
 import { loadState, saveState } from './storage.js';
-import { gameView, gamesView, playersView, topListView } from './views.js';
-import { hideToast, openNewNightDialog, openScoreSheet, showToast } from './sheets.js';
+import { expensesView, gameView, gamesView, playersView, topListView } from './views.js';
+import { hideToast, openExpenseSheet, openNewNightDialog, openScoreSheet, showToast } from './sheets.js';
 
 function getStorage() {
   try {
@@ -44,7 +52,12 @@ function commit(next) {
 }
 
 function render() {
-  const views = { top: topListView, games: ui.gameId ? gameView : gamesView, players: playersView };
+  const views = {
+    top: topListView,
+    games: ui.gameId ? gameView : gamesView,
+    players: playersView,
+    expenses: expensesView,
+  };
   app.replaceChildren(views[ui.tab]({ state, ui, actions }));
   for (const tab of tabs) {
     if (tab.dataset.tab === ui.tab) tab.setAttribute('aria-current', 'page');
@@ -75,6 +88,15 @@ const nameOf = (list, id) => list.find((x) => x.id === id)?.name ?? '';
 function undoer(undo) {
   return () => {
     commit(applyUndo(state, undo));
+    render();
+  };
+}
+
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+
+function expenseUndoer(undo) {
+  return () => {
+    commit(applyExpenseUndo(state, undo));
     render();
   };
 }
@@ -140,6 +162,49 @@ const actions = {
         commit(result.state);
         render();
         showToast(`Deleted ${result.entry.points} for ${playerName}.`, undoer(result.undo));
+      },
+    });
+  },
+
+  openAddExpense() {
+    openExpenseSheet({
+      mode: 'add',
+      players: [...state.participants].sort(byName),
+      onSave(input) {
+        const result = addExpense(state, input);
+        if (!result.ok) return;
+        commit(result.state);
+        ui.highlight = result.expense.id;
+        ui.focus = 'add-expense';
+        render();
+        showToast(`Added ${expenseTitle(result.expense)} (${formatAmount(result.expense.amountCents)}).`, expenseUndoer(result.undo));
+      },
+    });
+  },
+
+  openEditExpense(expenseId) {
+    const expense = state.expenses.find((e) => e.id === expenseId);
+    if (!expense) return;
+    openExpenseSheet({
+      mode: 'edit',
+      players: [...state.participants].sort(byName),
+      expense,
+      onSave(input) {
+        const result = updateExpense(state, expenseId, input);
+        if (!result.ok) return;
+        commit(result.state);
+        ui.highlight = expenseId;
+        ui.focus = `expense-${expenseId}`;
+        render();
+        showToast(`Changed ${expenseTitle(result.expense)} (${formatAmount(result.expense.amountCents)}).`, expenseUndoer(result.undo));
+      },
+      onDelete() {
+        const result = deleteExpense(state, expenseId);
+        if (!result.ok) return;
+        commit(result.state);
+        ui.focus = 'add-expense';
+        render();
+        showToast(`Deleted ${expenseTitle(result.expense)} (${formatAmount(result.expense.amountCents)}).`, expenseUndoer(result.undo));
       },
     });
   },

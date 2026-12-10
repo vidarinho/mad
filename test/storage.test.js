@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadState, saveState, STORAGE_KEY } from '../app/storage.js';
-import { createEmptyState } from '../app/model.js';
+import { addExpense } from '../app/expenses.js';
+import { computeLeaderboard } from '../app/leaderboard.js';
+import { createEmptyState, STATE_VERSION } from '../app/model.js';
 import { build } from './helpers.js';
 
 function fakeStorage(initial = {}) {
@@ -33,13 +35,57 @@ test('invalid JSON gives an empty state', () => {
   assert.deepEqual(loadState(fakeStorage({ [STORAGE_KEY]: '{oops' })), createEmptyState());
 });
 
-test('wrong version gives an empty state', () => {
-  const text = JSON.stringify({ ...valid(), version: 2 });
-  assert.deepEqual(loadState(fakeStorage({ [STORAGE_KEY]: text })), createEmptyState());
+test('unknown version gives an empty state', () => {
+  for (const version of [0, 3, '2', undefined]) {
+    const text = JSON.stringify({ ...valid(), version });
+    assert.deepEqual(loadState(fakeStorage({ [STORAGE_KEY]: text })), createEmptyState(), String(version));
+  }
+});
+
+test('data saved by version 1 (no expenses) loads unchanged with 0 expenses', () => {
+  const v1 = {
+    version: 1,
+    participants: [
+      { id: 'p1', name: 'Ola' },
+      { id: 'p2', name: 'Per' },
+    ],
+    activities: [{ id: 'a1', name: 'Darts' }],
+    entries: [
+      { id: 'e1', participantId: 'p1', activityId: 'a1', points: 12, createdAt: 1000 },
+      { id: 'e2', participantId: 'p2', activityId: 'a1', points: 7, createdAt: 1001 },
+    ],
+  };
+  const state = loadState(fakeStorage({ [STORAGE_KEY]: JSON.stringify(v1) }));
+  assert.equal(state.version, STATE_VERSION);
+  assert.deepEqual(state.participants, v1.participants);
+  assert.deepEqual(state.activities, v1.activities);
+  assert.deepEqual(state.entries, v1.entries);
+  assert.deepEqual(state.expenses, []);
+  assert.deepEqual(computeLeaderboard(state).map((r) => [r.name, r.total]), [['Ola', 12], ['Per', 7]]);
+});
+
+test('a loaded version 1 state is saved as the current version and keeps its data', () => {
+  const v1 = { version: 1, participants: [{ id: 'p1', name: 'Ola' }], activities: [], entries: [] };
+  const storage = fakeStorage({ [STORAGE_KEY]: JSON.stringify(v1) });
+  assert.equal(saveState(storage, loadState(storage)), true);
+  const saved = JSON.parse(storage.data[STORAGE_KEY]);
+  assert.equal(saved.version, STATE_VERSION);
+  assert.deepEqual(saved.participants, v1.participants);
+  assert.deepEqual(saved.expenses, []);
+});
+
+test('expenses survive save and load', () => {
+  const storage = fakeStorage();
+  const state = build(['Ola', 'Per'], []);
+  const added = addExpense(state, { payerId: 'p-Ola', rawAmount: '12,50', what: 'Pizza', sharerIds: ['p-Ola', 'p-Per'] });
+  assert.equal(saveState(storage, added.state), true);
+  assert.deepEqual(loadState(storage), added.state);
+  assert.equal(loadState(storage).expenses[0].amountCents, 1250);
 });
 
 test('wrong shape gives an empty state', () => {
   const base = valid();
+  const goodExpense = { id: 'x1', payerId: 'p-Ola', amountCents: 500, what: '', sharerIds: ['p-Ola'], createdAt: 1 };
   const bad = [
     null,
     'text',
@@ -51,6 +97,15 @@ test('wrong shape gives an empty state', () => {
     { ...base, entries: [{ ...base.entries[0], points: 2.5 }] },
     { ...base, entries: [{ ...base.entries[0], points: '3' }] },
     { ...base, entries: [{ ...base.entries[0], participantId: undefined }] },
+    { ...base, expenses: 'x' },
+    { ...base, expenses: undefined },
+    { ...base, expenses: [{ ...goodExpense, amountCents: 12.5 }] },
+    { ...base, expenses: [{ ...goodExpense, amountCents: 0 }] },
+    { ...base, expenses: [{ ...goodExpense, amountCents: 10000000 }] },
+    { ...base, expenses: [{ ...goodExpense, sharerIds: [] }] },
+    { ...base, expenses: [{ ...goodExpense, sharerIds: [1] }] },
+    { ...base, expenses: [{ ...goodExpense, payerId: '' }] },
+    { ...base, expenses: [{ ...goodExpense, what: 5 }] },
   ];
   for (const value of bad) {
     const storage = fakeStorage({ [STORAGE_KEY]: JSON.stringify(value) });
