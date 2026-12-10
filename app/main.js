@@ -18,6 +18,9 @@ import {
   updateExpense,
 } from './expenses.js';
 import { loadState, saveState } from './storage.js';
+import { createSync } from './sync.js';
+import { renderSyncBar } from './syncbar.js';
+import { SYNC } from './copy.js';
 import { expensesView, gameView, gamesView, playersView, topListView } from './views.js';
 import { hideToast, openExpenseSheet, openNewNightDialog, openScoreSheet, showToast } from './sheets.js';
 
@@ -40,15 +43,80 @@ const ui = {
   highlight: null,
   focus: null,
   saveFailed: storage === null,
+  // status null until the first reply from the server; busy and saving are UI only.
+  sync: { status: null, notice: null, busy: null, saving: false, live: '' },
 };
 
 const app = document.getElementById('app');
 const banner = document.getElementById('banner');
 const tabs = [...document.querySelectorAll('.tab')];
 
+const SAVING_DELAY_MS = 400;
+let savingTimer = null;
+
+const renderSync = () => renderSyncBar({ mode: syncer.mode, ...ui.sync });
+
 function commit(next) {
   state = next;
   ui.saveFailed = !saveState(storage, state);
+  ui.sync.notice = null;
+  if (syncer.mode !== 'local') {
+    savingTimer ??= setTimeout(() => {
+      ui.sync.saving = true;
+      renderSync();
+    }, SAVING_DELAY_MS);
+    syncer.save();
+  }
+  renderSync();
+}
+
+let replacedByRefresh = false;
+
+function onSyncChange({ state: next, status, notice }) {
+  clearTimeout(savingTimer);
+  savingTimer = null;
+  ui.sync.saving = false;
+  ui.sync.status = status;
+  if (notice) {
+    ui.sync.notice = notice;
+    hideToast(); // its change was not saved, so Undo no longer applies
+  }
+  if (next) {
+    replacedByRefresh ||= JSON.stringify(next) !== JSON.stringify(state);
+    state = next;
+    ui.saveFailed = !saveState(storage, state);
+    render();
+  }
+  renderSync();
+}
+
+const syncer = createSync({
+  fetchFn: (url, init) => fetch(url, init),
+  storage,
+  getState: () => state,
+  onChange: onSyncChange,
+});
+
+// Loads the shared data. announce: say the result to screen readers (the Refresh button).
+async function refresh(announce) {
+  if (syncer.mode === 'local' || ui.sync.busy) return;
+  ui.sync.busy = 'refreshing';
+  ui.sync.live = '';
+  replacedByRefresh = false;
+  renderSync();
+  await syncer.refresh();
+  ui.sync.busy = null;
+  if (announce && ui.sync.status === 'synced') ui.sync.live = replacedByRefresh ? SYNC.refreshedNew : SYNC.refreshedSame;
+  renderSync();
+}
+
+async function retry() {
+  if (ui.sync.busy) return;
+  ui.sync.busy = 'retrying';
+  renderSync();
+  await syncer.retry();
+  ui.sync.busy = null;
+  renderSync();
 }
 
 function render() {
@@ -209,8 +277,16 @@ const actions = {
     });
   },
 
+  refresh: () => refresh(true),
+  retry,
+  dismissNotice() {
+    ui.sync.notice = null;
+    renderSync();
+  },
+
   newNight() {
     openNewNightDialog({
+      shared: syncer.mode !== 'local',
       onConfirm(keepLists) {
         hideToast();
         commit(newNight(state, { keepLists }));
@@ -222,5 +298,14 @@ const actions = {
 };
 
 for (const tab of tabs) tab.addEventListener('click', () => actions.goTab(tab.dataset.tab));
+document.getElementById('sync-refresh').addEventListener('click', actions.refresh);
+document.getElementById('sync-retry').addEventListener('click', actions.retry);
+document.getElementById('sync-dismiss').addEventListener('click', actions.dismissNotice);
+// Coming back to the tab (for example after the phone was locked) loads the newest shared data.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refresh(false);
+});
+window.addEventListener('resize', renderSync);
 
 render();
+refresh(false);

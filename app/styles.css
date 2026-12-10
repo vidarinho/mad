@@ -58,7 +58,7 @@ button { font: inherit; color: inherit; }
 .page-title { font-size: 1.75rem; line-height: 1.2; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 .section-title {
   position: sticky;
-  top: 0;
+  top: var(--sync-h, 0px);
   z-index: 1;
   margin: 24px -16px 8px;
   padding: 8px 16px;
@@ -246,6 +246,45 @@ button { font: inherit; color: inherit; }
 }
 .toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .toast .btn { color: var(--accent); min-width: 72px; }
+
+/* Shared storage bar (design 007). Quiet when everything is saved, sticky with a fill when there is a problem. */
+.sync {
+  --sync-pad: max(16px, calc((100% - 560px) / 2 + 16px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--sync-pad);
+  background: var(--bg);
+}
+.sync[hidden], .sync [hidden] { display: none; }
+.sync-line { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 48px; }
+.sync-icon { flex: none; width: 1.25rem; text-align: center; color: var(--text-muted); }
+.sync.is-synced .sync-icon { color: var(--success); }
+.sync-text { flex: 1; min-width: 0; font-size: 0.9375rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.sync-actions { display: flex; gap: 8px; flex: none; }
+.sync-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
+.sync-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.sync:not(.is-problem) .sync-btn { padding: 0 8px; background: transparent; color: var(--accent); font-size: 1rem; }
+.sync.is-problem { flex-wrap: wrap; padding: 8px var(--sync-pad) 12px; border-bottom: 2px solid var(--warning); }
+.sync.is-problem .sync-line { flex: 1 1 100%; min-height: 0; align-items: flex-start; }
+.sync.is-problem .sync-actions { flex: 1 1 100%; }
+.sync.is-problem .sync-btn { flex: 1; font-size: 1.125rem; border-color: var(--border); background: transparent; color: var(--text); }
+.sync.is-problem #sync-retry { border-color: transparent; background: var(--accent); color: var(--on-accent); }
+.sync.is-problem #sync-refresh svg { display: none; }
+.sync.is-warn { background: var(--on-accent); }
+.sync.is-warn .sync-text, .sync.is-warn .sync-icon { color: var(--warning); }
+.sync.is-notice { background: var(--surface-raised); border-bottom-color: var(--accent); }
+.sync.is-notice .sync-text { color: var(--text); }
+.sync.is-notice .sync-icon { color: var(--accent); }
+body.sync-sticky .sync { position: sticky; top: 0; z-index: 2; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 /* Dialogs */
 dialog {

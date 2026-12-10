@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadState, saveState, STORAGE_KEY } from '../app/storage.js';
+import { loadState, loadSyncMeta, parseState, saveState, saveSyncMeta, STORAGE_KEY, SYNC_KEY } from '../app/storage.js';
 import { addExpense } from '../app/expenses.js';
 import { computeLeaderboard } from '../app/leaderboard.js';
 import { createEmptyState, STATE_VERSION } from '../app/model.js';
@@ -134,4 +134,38 @@ test('setItem that throws makes saveState return false', () => {
     },
   };
   assert.equal(saveState(storage, valid()), false);
+});
+
+test('parseState is exported: it migrates version 1 and returns null for a wrong shape', () => {
+  const v1 = { version: 1, participants: [{ id: 'p1', name: 'Ola' }], activities: [], entries: [] };
+  assert.deepEqual(parseState(JSON.stringify(v1)), { ...v1, version: STATE_VERSION, expenses: [] });
+  assert.equal(parseState(JSON.stringify({ version: 3 })), null);
+  assert.throws(() => parseState('{oops'));
+});
+
+test('the sync meta round-trips and does not touch the state key', () => {
+  const storage = fakeStorage();
+  assert.equal(loadSyncMeta(storage), null);
+  assert.equal(saveSyncMeta(storage, { rev: 4, dirty: true }), true);
+  assert.deepEqual(loadSyncMeta(storage), { rev: 4, dirty: true });
+  assert.equal(storage.getItem(STORAGE_KEY), null);
+  assert.equal(SYNC_KEY, 'mad-score-tracker-sync');
+});
+
+test('a missing or broken sync meta means never synced', () => {
+  const bad = ['{oops', 'null', '5', '{}', '{"rev":-1,"dirty":false}', '{"rev":1.5,"dirty":false}', '{"rev":"1","dirty":false}', '{"rev":1}', '{"rev":1,"dirty":"yes"}'];
+  for (const text of bad) {
+    assert.equal(loadSyncMeta(fakeStorage({ [SYNC_KEY]: text })), null, text);
+  }
+});
+
+test('the sync meta never throws when storage is missing or blocked', () => {
+  assert.equal(loadSyncMeta(null), null);
+  assert.equal(saveSyncMeta(null, { rev: 1, dirty: false }), false);
+  const storage = {
+    setItem() {
+      throw new Error('quota');
+    },
+  };
+  assert.equal(saveSyncMeta(storage, { rev: 1, dirty: false }), false);
 });

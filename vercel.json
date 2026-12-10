@@ -3,5 +3,9 @@
   "framework": null,
   "installCommand": "",
   "buildCommand": "npm run package",
-  "outputDirectory": "dist"
+  "outputDirectory": "dist",
+  "regions": ["fra1"],
+  "functions": {
+    "api/state.js": { "maxDuration": 10 }
+  }
 }

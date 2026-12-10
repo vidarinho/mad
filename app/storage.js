@@ -5,6 +5,7 @@ import { MAX_AMOUNT_CENTS } from './expenses.js';
 import { createEmptyState, STATE_VERSION } from './model.js';
 
 export const STORAGE_KEY = 'mad-score-tracker';
+export const SYNC_KEY = 'mad-score-tracker-sync';
 
 const isText = (v) => typeof v === 'string' && v !== '';
 const isNamed = (v) => v !== null && typeof v === 'object' && isText(v.id) && typeof v.name === 'string';
@@ -33,7 +34,7 @@ const isExpense = (v) =>
   Number.isFinite(v.createdAt);
 
 // Version 1 (before expenses) is migrated to the current version with no expenses (decision 003).
-function parseState(text) {
+export function parseState(text) {
   const data = JSON.parse(text);
   if (data === null || typeof data !== 'object') return null;
   if (data.version !== STATE_VERSION && data.version !== 1) return null;
@@ -61,6 +62,31 @@ export function loadState(storage) {
 export function saveState(storage, state) {
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Sync record (decision 005): the shared revision this phone last saw, and whether the local state
+// has a change the server has not accepted. Never throws. null means "never synced".
+export function loadSyncMeta(storage) {
+  try {
+    const text = storage.getItem(SYNC_KEY);
+    if (text === null || text === undefined) return null;
+    const meta = JSON.parse(text);
+    if (meta === null || typeof meta !== 'object') return null;
+    if (!Number.isSafeInteger(meta.rev) || meta.rev < 0 || typeof meta.dirty !== 'boolean') return null;
+    return { rev: meta.rev, dirty: meta.dirty };
+  } catch {
+    return null;
+  }
+}
+
+// Returns false when the record could not be saved.
+export function saveSyncMeta(storage, meta) {
+  try {
+    storage.setItem(SYNC_KEY, JSON.stringify({ rev: meta.rev, dirty: meta.dirty }));
     return true;
   } catch {
     return false;

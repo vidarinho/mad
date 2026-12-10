@@ -31,3 +31,22 @@ export function expenseError(field, code) {
   if (code === 'too-large') return 'The most you can add is 99999.99 kr.';
   return 'Use numbers only, like 120.50.';
 }
+
+// Words for the shared storage bar and the New night confirm (design 007).
+export const SYNC = {
+  synced: 'Shared with the group',
+  saving: 'Saving...',
+  refreshing: 'Refreshing...',
+  unsaved: 'Not saved for the group',
+  offline: 'Offline – showing data saved on this phone',
+  conflict: 'Someone else changed the data. Your last change was not saved. Please do it again.',
+  refresh: 'Refresh',
+  retry: 'Retry',
+  retrying: 'Retrying...',
+  dismiss: 'Got it',
+  refreshedSame: 'Up to date.',
+  refreshedNew: 'Updated.',
+  newNightBody: 'This clears the data for everyone, on every phone. This cannot be undone.',
+  newNightKeepDetail: 'Clears scores and expenses for everyone',
+  newNightAllDetail: 'Clears players, games, scores and expenses for everyone',
+};

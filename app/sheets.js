@@ -1,6 +1,6 @@
 // Bottom sheets (add and edit a score, add and edit an expense), confirm dialog and undo toast.
 
-import { expenseError } from './copy.js';
+import { expenseError, SYNC } from './copy.js';
 import { h } from './dom.js';
 import { checkExpense, formatPlainAmount, MAX_WHAT_LENGTH } from './expenses.js';
 import { createPad, padAdd, padBackspace, padDigit } from './keypad.js';
@@ -306,7 +306,8 @@ export function openExpenseSheet({ mode, players, expense, onSave, onDelete }) {
   (editing ? title : amountInput).focus();
 }
 
-export function openNewNightDialog({ onConfirm }) {
+// shared: the clear applies to every phone, so the text says so. Local-only keeps the old words.
+export function openNewNightDialog({ shared = false, onConfirm }) {
   const dialog = confirmDialog();
   if (dialog.open) return;
   const keep = h('input', { type: 'radio', name: 'scope', value: 'keep', checked: true });
@@ -316,13 +317,13 @@ export function openNewNightDialog({ onConfirm }) {
 
   dialog.replaceChildren(
     h('h2', { id: 'confirm-title', class: 'sheet-title' }, 'Start a new night?'),
-    h('p', {}, 'This clears all scores and expenses. This cannot be undone.'),
+    h('p', {}, shared ? SYNC.newNightBody : 'This clears all scores and expenses. This cannot be undone.'),
     h(
       'fieldset',
       { class: 'options' },
       h('legend', {}, 'What to keep'),
-      option(keep, 'Keep players and games', 'Clear scores and expenses'),
-      option(all, 'Clear everything', 'Players, games, scores and expenses'),
+      option(keep, 'Keep players and games', shared ? SYNC.newNightKeepDetail : 'Clear scores and expenses'),
+      option(all, 'Clear everything', shared ? SYNC.newNightAllDetail : 'Players, games, scores and expenses'),
     ),
     h(
       'button',
