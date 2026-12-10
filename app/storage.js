@@ -6,6 +6,7 @@ import { createEmptyState, STATE_VERSION } from './model.js';
 
 export const STORAGE_KEY = 'mad-score-tracker';
 export const SYNC_KEY = 'mad-score-tracker-sync';
+export const CODE_KEY = 'mad-score-tracker-code';
 
 const isText = (v) => typeof v === 'string' && v !== '';
 const isNamed = (v) => v !== null && typeof v === 'object' && isText(v.id) && typeof v.name === 'string';
@@ -90,5 +91,34 @@ export function saveSyncMeta(storage, meta) {
     return true;
   } catch {
     return false;
+  }
+}
+
+// The group code this phone was given and the server accepted (decision 006). Never throws.
+// Stored as plain text: it only keeps the phone unlocked, and it is not a secret from its owner.
+export function loadCode(storage) {
+  try {
+    const text = storage.getItem(CODE_KEY);
+    return typeof text === 'string' && text !== '' ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+// Returns false when the code could not be saved (blocked or full storage).
+export function saveCode(storage, code) {
+  try {
+    storage.setItem(CODE_KEY, code);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearCode(storage) {
+  try {
+    storage.removeItem(CODE_KEY);
+  } catch {
+    // Nothing to remove, or storage is blocked.
   }
 }

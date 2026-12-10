@@ -1,7 +1,7 @@
 // Builds the screens from the state. DOM only; all rules live in the pure modules.
 
 import { h } from './dom.js';
-import { nameError } from './copy.js';
+import { DELETE_PLAYER, nameError } from './copy.js';
 import { computeSettlement, expenseTitle, formatAmount, paidTotals } from './expenses.js';
 import { plural, relativeTime } from './format.js';
 import {
@@ -11,6 +11,7 @@ import {
   participantTotal,
 } from './leaderboard.js';
 import { canRecordPoints, MAX_NAME_LENGTH } from './model.js';
+import { attachSwipeRows } from './swipe.js';
 
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
 
@@ -235,13 +236,90 @@ export function gameView({ state, ui, actions }) {
   );
 }
 
+// The icons need the SVG namespace, which h() does not make.
+function trashIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '24', height: '24', 'aria-hidden': 'true', focusable: 'false' })) {
+    svg.setAttribute(k, v);
+  }
+  const path = document.createElementNS(ns, 'path');
+  for (const [k, v] of Object.entries({
+    d: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '2.5',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  })) {
+    path.setAttribute(k, v);
+  }
+  svg.append(path);
+  return svg;
+}
+
 export function playersView({ state, ui, actions }) {
   const players = [...state.participants].sort(byName);
   const canClear = state.participants.length + state.activities.length + state.entries.length + state.expenses.length > 0;
+  // The open row can be gone after a refresh from another phone.
+  if (ui.swipeOpen && !players.some((p) => p.id === ui.swipeOpen)) ui.swipeOpen = null;
+  const editing = players.length > 0 && ui.editPlayers === true;
+  const list =
+    players.length > 0 &&
+    h(
+      'ul',
+      { class: `rows${editing ? ' editing' : ''}` },
+      players.map((p) =>
+        h(
+          'li',
+          { class: `swipe${ui.swipeOpen === p.id ? ' is-open' : ''}`, 'data-id': p.id },
+          h(
+            'div',
+            { class: 'swipe-action' },
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'swipe-delete',
+                'aria-label': DELETE_PLAYER.label(p.name),
+                'data-focus': `delete-${p.id}`,
+                onclick: () => actions.deletePlayer(p.id),
+              },
+              trashIcon(),
+              h('span', {}, DELETE_PLAYER.delete),
+            ),
+          ),
+          h(
+            'div',
+            { class: `row swipe-front${ui.highlight === p.id ? ' new' : ''}` },
+            h('span', { class: 'name' }, p.name),
+            h('span', { class: 'muted' }, `${participantTotal(state, p.id)} pts`),
+          ),
+        ),
+      ),
+    );
+  if (list) {
+    attachSwipeRows(list, {
+      getOpenId: () => ui.swipeOpen,
+      setOpenId: (id) => {
+        ui.swipeOpen = id;
+      },
+    });
+  }
   return h(
     'section',
     {},
-    h('h1', { class: 'page-title' }, 'Players'),
+    h(
+      'div',
+      { class: 'topbar' },
+      h('h1', { class: 'page-title' }, 'Players'),
+      players.length > 0 &&
+        h(
+          'button',
+          { type: 'button', class: 'btn text edit-toggle', 'data-focus': 'edit-players', onclick: actions.toggleEditPlayers },
+          editing ? DELETE_PLAYER.done : DELETE_PLAYER.edit,
+        ),
+    ),
     players.length > 0 && h('p', { class: 'muted count' }, plural(players.length, 'player')),
     addForm({
       kind: 'player',
@@ -253,18 +331,7 @@ export function playersView({ state, ui, actions }) {
     }),
     players.length === 0
       ? emptyState('No players yet', 'Add everyone who is playing. You can add more later.')
-      : h(
-          'ul',
-          { class: 'rows' },
-          players.map((p) =>
-            h(
-              'li',
-              { class: `row${ui.highlight === p.id ? ' new' : ''}` },
-              h('span', { class: 'name' }, p.name),
-              h('span', { class: 'muted' }, `${participantTotal(state, p.id)} pts`),
-            ),
-          ),
-        ),
+      : [!editing && h('p', { class: 'muted hint-line' }, DELETE_PLAYER.hint), list],
     canClear &&
       h(
         'div',

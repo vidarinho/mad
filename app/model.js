@@ -99,9 +99,59 @@ export function deleteEntry(state, entryId) {
   };
 }
 
+// Puts back items that were removed, each at its old index. `removed` is [{ item, index }] in
+// ascending index order, so every insert lands where it was. Items that are already there are skipped.
+function reinsert(list, removed) {
+  const next = [...list];
+  for (const { item, index } of removed) {
+    if (next.some((x) => x.id === item.id)) continue;
+    next.splice(Math.min(index, next.length), 0, item);
+  }
+  return next;
+}
+
+const removedFrom = (list, isGone) =>
+  list.flatMap((item, index) => (isGone(item) ? [{ item, index }] : []));
+
+// Deletes a player, every score of the player and every expense the player paid or shares (the whole
+// expense, not a re-split). Never blocked. One `undo` value brings all of it back with the same ids and order.
+export function deleteParticipant(state, participantId) {
+  const index = state.participants.findIndex((p) => p.id === participantId);
+  if (index === -1) return { ok: false, error: 'no-participant' };
+  const participant = state.participants[index];
+  const entries = removedFrom(state.entries, (e) => e.participantId === participantId);
+  const expenses = removedFrom(
+    state.expenses,
+    (e) => e.payerId === participantId || e.sharerIds.includes(participantId),
+  );
+  const gone = (removed) => new Set(removed.map((r) => r.item.id));
+  const goneEntries = gone(entries);
+  const goneExpenses = gone(expenses);
+  return {
+    ok: true,
+    state: {
+      ...state,
+      participants: state.participants.filter((p) => p.id !== participantId),
+      entries: state.entries.filter((e) => !goneEntries.has(e.id)),
+      expenses: state.expenses.filter((e) => !goneExpenses.has(e.id)),
+    },
+    participant,
+    entryCount: entries.length,
+    expenseCount: expenses.length,
+    undo: { type: 'delete-participant', participant: { item: participant, index }, entries, expenses },
+  };
+}
+
 // Reverses one add, edit or delete using the `undo` value that it returned.
 export function applyUndo(state, undo) {
   switch (undo?.type) {
+    case 'delete-participant':
+      return {
+        ...state,
+        participants: reinsert(state.participants, [undo.participant]),
+        entries: reinsert(state.entries, undo.entries),
+        expenses: reinsert(state.expenses, undo.expenses),
+      };
     case 'add':
       return { ...state, entries: state.entries.filter((e) => e.id !== undo.entryId) };
     case 'edit':

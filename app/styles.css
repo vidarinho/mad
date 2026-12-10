@@ -446,3 +446,64 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
 .group .field { width: 100%; }
 .group .muted[aria-live] { margin-top: 4px; }
 .sheet-actions { padding-top: 12px; }
+
+/* Code screen (design 009). While locked, only the header image and #lock show. */
+.lock { max-width: 560px; margin: 0 auto; padding: 16px 16px 32px; }
+.lock .hint { margin: 8px 0 16px; }
+.lock .add-form { margin: 16px 0 0; }
+.lock .add-row .btn { min-width: 72px; }
+.lock .btn.big { margin-top: 16px; }
+.lock .error { overflow-wrap: anywhere; }
+.lock .error.is-warn { color: var(--warning); }
+.lock-status { min-height: 1.4em; margin-top: 8px; text-align: center; }
+.lock .btn[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+body.locked #app, body.locked #sync, body.locked .tabbar, body.locked #toast { display: none; }
+body.locked .app-header img { max-height: 28vh; }
+
+/* Delete a player (design 008). Swipe a row left to show Delete; Edit shows it on every row. */
+:root { --on-danger: #1a0507; --swipe-w: 88px; }
+.edit-toggle { min-width: 72px; color: var(--accent); }
+.hint-line { margin-top: 8px; }
+.swipe { position: relative; overflow: hidden; touch-action: pan-y; }
+.swipe .row { position: relative; min-height: 64px; }
+.swipe-front {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 200ms ease-out;
+}
+.swipe.is-open .swipe-front { transform: translateX(calc(var(--swipe-w) * -1)); }
+/* Edit mode keeps the names readable: the front gets narrower instead of sliding out of view. */
+.rows.editing .swipe-front { width: calc(100% - var(--swipe-w)); }
+.swipe.is-dragging .swipe-front { transform: translateX(var(--swipe-x, 0px)); transition: none; }
+.swipe-action {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--swipe-w);
+  display: flex;
+  visibility: hidden;
+  transition: visibility 0s 200ms;
+}
+.swipe.is-open .swipe-action, .swipe.is-dragging .swipe-action, .rows.editing .swipe-action { visibility: visible; transition-delay: 0s; }
+.swipe-delete {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: 0;
+  border-bottom: 1px solid var(--bg);
+  background: var(--danger);
+  color: var(--on-danger);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.swipe-delete:active { filter: brightness(0.85); }
+.swipe-delete:focus-visible { outline-offset: -3px; }
+@media (prefers-reduced-motion: reduce) {
+  .swipe-front, .swipe-action { transition: none; }
+}

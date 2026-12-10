@@ -350,6 +350,14 @@ export function openNewNightDialog({ shared = false, onConfirm }) {
   dialog.showModal();
 }
 
+// The code screen must not sit under a modal dialog, and the dialogs must not keep names in the page.
+export function closeDialogs() {
+  for (const dialog of [sheet(), confirmDialog()]) {
+    if (dialog.open) dialog.close();
+    dialog.replaceChildren();
+  }
+}
+
 let toastTimer = null;
 
 export function hideToast() {

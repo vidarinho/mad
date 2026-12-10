@@ -36,6 +36,26 @@
     <span id="sync-live" class="sr-only" role="status"></span>
   </div>
 
+  <section id="lock" class="lock" aria-labelledby="lock-title" hidden>
+    <h1 id="lock-title" class="page-title" tabindex="-1">Enter the code</h1>
+    <p id="lock-hint" class="hint">Ask the group for the code. This phone remembers it.</p>
+    <p id="lock-notice" class="notice" role="alert" hidden></p>
+    <form id="lock-form" class="add-form" novalidate>
+      <label for="lock-code">Code</label>
+      <div class="add-row">
+        <input id="lock-code" class="field" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" maxlength="64" aria-describedby="lock-error">
+        <button type="button" id="lock-toggle" class="btn secondary" aria-label="Show code" aria-pressed="false">Show</button>
+      </div>
+      <p id="lock-error" class="error" role="alert" hidden></p>
+      <button type="submit" id="lock-submit" class="btn primary big">Unlock</button>
+      <p id="lock-status" class="muted lock-status" role="status"></p>
+    </form>
+    <div id="lock-setup" hidden>
+      <p class="notice" role="alert" id="lock-setup-text"></p>
+      <button type="button" id="lock-retry" class="btn secondary big">Retry</button>
+    </div>
+  </section>
+
   <main id="app"></main>
 
   <div id="toast" class="toast" role="status" hidden></div>

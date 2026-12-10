@@ -8,13 +8,15 @@ import {
   canRecordPoints,
   createEmptyState,
   deleteEntry,
+  deleteParticipant,
   newNight,
   normalizeName,
   parsePoints,
   updateEntry,
   MAX_NAME_LENGTH,
 } from '../app/model.js';
-import { addExpense } from '../app/expenses.js';
+import { addExpense, computeSettlement, paidTotals } from '../app/expenses.js';
+import { computeLeaderboard } from '../app/leaderboard.js';
 import { build, counter } from './helpers.js';
 
 test('normalizeName trims both ends', () => {
@@ -226,4 +228,105 @@ test('newNight clears expenses in both choices (AC25, AC26)', () => {
 
 test('the empty state has no expenses', () => {
   assert.deepEqual(createEmptyState().expenses, []);
+});
+
+// Delete a player (008)
+
+// Ola, Per, Kari; Kari paid pizza (Ola, Per, Kari share), Ola paid beer (Ola, Per), Per paid taxi (Ola, Per).
+function nightWithExpenses() {
+  let state = build(['Ola', 'Per', 'Kari'], ['Darts', 'Pool'], [
+    ['Ola', 'Darts', 5],
+    ['Kari', 'Darts', 3],
+    ['Per', 'Pool', 10],
+    ['Kari', 'Pool', 4],
+    ['Ola', 'Pool', 2],
+  ]);
+  const expense = (payer, amount, what, sharers) => {
+    const r = addExpense(state, { payerId: `p-${payer}`, rawAmount: amount, what, sharerIds: sharers.map((n) => `p-${n}`) }, () => `e-${what}`);
+    state = r.state;
+  };
+  expense('Kari', '300', 'Pizza', ['Ola', 'Per', 'Kari']);
+  expense('Ola', '100', 'Beer', ['Ola', 'Per']);
+  expense('Per', '60', 'Taxi', ['Ola', 'Per']);
+  expense('Per', '90', 'Snacks', ['Per', 'Kari']);
+  return state;
+}
+
+test('deleteParticipant removes the player and every score of the player', () => {
+  const state = nightWithExpenses();
+  const r = deleteParticipant(state, 'p-Kari');
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.state.participants.map((p) => p.name), ['Ola', 'Per']);
+  assert.deepEqual(r.state.entries.map((e) => e.participantId), ['p-Ola', 'p-Per', 'p-Ola']);
+  assert.equal(r.entryCount, 2);
+  assert.equal(r.participant.name, 'Kari');
+  assert.equal(state.participants.length, 3, 'input state is not mutated');
+});
+
+test('deleteParticipant removes the whole expense that the player paid or shares, never blocks', () => {
+  const r = deleteParticipant(nightWithExpenses(), 'p-Kari');
+  // Pizza (paid by Kari) and Snacks (shared by Kari, paid by Per) are gone. Beer and Taxi stay untouched.
+  assert.deepEqual(r.state.expenses.map((e) => e.id), ['e-Beer', 'e-Taxi']);
+  assert.equal(r.expenseCount, 2);
+  assert.deepEqual(r.state.expenses.find((e) => e.id === 'e-Beer').sharerIds, ['p-Ola', 'p-Per']);
+});
+
+test('deleteParticipant of a player with no scores and no expenses changes only the player list', () => {
+  const state = build(['Ola', 'Per'], ['Darts'], [['Ola', 'Darts', 3]]);
+  const r = deleteParticipant(state, 'p-Per');
+  assert.deepEqual(r.state, { ...state, participants: [state.participants[0]] });
+  assert.equal(r.entryCount, 0);
+  assert.equal(r.expenseCount, 0);
+});
+
+test('deleteParticipant leaves the other totals and the order of the top list as they were', () => {
+  const state = build(['Ola', 'Per'], ['Darts'], [['Ola', 'Darts', 5], ['Ola', 'Darts', 4], ['Ola', 'Darts', 3], ['Per', 'Darts', 10]]);
+  const r = deleteParticipant(state, 'p-Ola');
+  assert.equal(r.entryCount, 3);
+  assert.deepEqual(computeLeaderboard(r.state).map((x) => [x.name, x.total, x.rank]), [['Per', 10, 1]]);
+});
+
+test('deleteParticipant of an unknown id does nothing', () => {
+  const state = nightWithExpenses();
+  assert.deepEqual(deleteParticipant(state, 'nope'), { ok: false, error: 'no-participant' });
+});
+
+test('undo of deleteParticipant restores the player, scores and expenses with the same ids and order', () => {
+  const state = nightWithExpenses();
+  const r = deleteParticipant(state, 'p-Kari');
+  assert.deepEqual(applyUndo(r.state, r.undo), state);
+  const mid = deleteParticipant(state, 'p-Per');
+  assert.deepEqual(applyUndo(mid.state, mid.undo), state);
+  const first = deleteParticipant(state, 'p-Ola');
+  assert.deepEqual(applyUndo(first.state, first.undo), state);
+});
+
+test('undo of deleteParticipant twice does not duplicate anything', () => {
+  const state = nightWithExpenses();
+  const r = deleteParticipant(state, 'p-Kari');
+  const once = applyUndo(r.state, r.undo);
+  assert.deepEqual(applyUndo(once, r.undo), state);
+});
+
+test('undo of deleteParticipant still works after other changes', () => {
+  const state = nightWithExpenses();
+  const r = deleteParticipant(state, 'p-Kari');
+  const later = addParticipant(r.state, 'Lars', () => 'p-Lars').state;
+  const restored = applyUndo(later, r.undo);
+  assert.deepEqual(restored.participants.map((p) => p.name), ['Ola', 'Per', 'Kari', 'Lars']);
+  assert.equal(restored.entries.length, state.entries.length);
+  assert.equal(restored.expenses.length, state.expenses.length);
+});
+
+test('settle-up after a delete is worked out from the remaining expenses only', () => {
+  const state = nightWithExpenses();
+  const after = deleteParticipant(state, 'p-Kari').state;
+  // Beer: Ola paid 100 for Ola and Per. Taxi: Per paid 60 for Ola and Per. Per owes Ola 50, Ola owes Per 30.
+  assert.deepEqual(computeSettlement(after), [{ from: 'p-Per', to: 'p-Ola', cents: 2000 }]);
+  assert.deepEqual(paidTotals(after), [
+    { id: 'p-Ola', cents: 10000 },
+    { id: 'p-Per', cents: 6000 },
+  ]);
+  const restored = applyUndo(after, deleteParticipant(state, 'p-Kari').undo);
+  assert.deepEqual(computeSettlement(restored), computeSettlement(state));
 });

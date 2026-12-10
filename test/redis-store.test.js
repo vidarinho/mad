@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { redisStore, SCRIPT, TTL_SECONDS } from '../lib/redis-store.js';
+import { COUNT_SCRIPT, redisLimiter, redisStore, SCRIPT, TTL_SECONDS, WINDOW_SECONDS } from '../lib/redis-store.js';
 
 const URL_ = 'https://example.upstash.io';
 const TOKEN = 'tok-123';
@@ -72,4 +72,56 @@ test('an error reply, a non-200 status, a bad body and a rejected fetch all thro
     await assert.rejects(fake(reply).store.read());
     await assert.rejects(fake(reply).store.write(0, 's'));
   }
+});
+
+// Wrong-code counter (decision 006)
+
+function fakeLimiter(...replies) {
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push({ url, init, command: JSON.parse(init.body) });
+    const reply = replies.shift();
+    if (reply instanceof Error) throw reply;
+    return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
+  };
+  return { calls, limiter: redisLimiter({ url: URL_, token: TOKEN, prefix: 'mad:test:fail', fetch }) };
+}
+
+test('the counter window is 15 minutes', () => {
+  assert.equal(WINDOW_SECONDS, 900);
+});
+
+test('count reads the counter of an IP with GET and maps a missing key to 0', async () => {
+  const { calls, limiter } = fakeLimiter(ok(null), ok('7'));
+  assert.equal(await limiter.count('203.0.113.7'), 0);
+  assert.equal(await limiter.count('203.0.113.7'), 7);
+  assert.equal(calls[0].init.headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(calls[0].command[0], 'GET');
+  assert.match(calls[0].command[1], /^mad:test:fail:[0-9a-f]{32}$/);
+});
+
+test('add runs the INCR and EXPIRE script with a 900 second window and returns the count', async () => {
+  const { calls, limiter } = fakeLimiter(ok(1));
+  assert.equal(await limiter.add('203.0.113.7'), 1);
+  const [name, script, keys, key, window] = calls[0].command;
+  assert.deepEqual([name, script, keys, window], ['EVAL', COUNT_SCRIPT, '1', '900']);
+  assert.match(key, /^mad:test:fail:[0-9a-f]{32}$/);
+  assert.match(COUNT_SCRIPT, /INCR/);
+  assert.match(COUNT_SCRIPT, /EXPIRE/);
+});
+
+test('the key is per IP and does not contain the address', async () => {
+  const { calls, limiter } = fakeLimiter(ok(null), ok(null), ok(null));
+  await limiter.count('203.0.113.7');
+  await limiter.count('203.0.113.7');
+  await limiter.count('203.0.113.8');
+  assert.equal(calls[0].command[1], calls[1].command[1]);
+  assert.notEqual(calls[0].command[1], calls[2].command[1]);
+  assert.ok(!calls[0].command[1].includes('203.0.113.7'));
+});
+
+test('the counter throws on a transport or Redis error', async () => {
+  await assert.rejects(fakeLimiter(new TypeError('fetch failed')).limiter.count('a'));
+  await assert.rejects(fakeLimiter({ status: 500, body: {} }).limiter.add('a'));
+  await assert.rejects(fakeLimiter({ body: { error: 'ERR' } }).limiter.add('a'));
 });

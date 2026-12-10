@@ -1,5 +1,7 @@
 // UI words in one place. Use these terms everywhere: Player, Game, Score, Top list.
 
+import { plural } from './format.js';
+
 export const TERMS = {
   player: 'Player',
   game: 'Game',
@@ -50,3 +52,37 @@ export const SYNC = {
   newNightKeepDetail: 'Clears scores and expenses for everyone',
   newNightAllDetail: 'Clears players, games, scores and expenses for everyone',
 };
+
+// Words for the code screen (design 009). The word is "code": never password, PIN, log in or account.
+export const LOCK = {
+  title: 'Enter the code',
+  titleNotSetUp: 'The app has no code yet',
+  wrong: 'Wrong code.',
+  empty: 'Type the code.',
+  offline: 'No connection. Try again.',
+  tooMany: 'Too many tries. Wait 15 minutes and try again.',
+  changed: 'The group code has changed. Enter the new code.',
+  notSetUp: 'The group code is not set up on the server.',
+  checking: 'Checking...',
+  show: 'Show',
+  hide: 'Hide',
+};
+
+// Words for deleting a player (design 008). One word everywhere: Delete.
+export const DELETE_PLAYER = {
+  hint: 'Swipe a player left to delete, or tap Edit.',
+  edit: 'Edit',
+  done: 'Done',
+  delete: 'Delete',
+  label: (name) => `Delete ${name}`,
+};
+
+// "Deleted Kari." / "Deleted Kari and 3 scores." / "Deleted Kari, 3 scores and 2 expenses." Parts that are 0 are left out.
+export function deletedPlayerMessage(name, scoreCount, expenseCount) {
+  const parts = [];
+  if (scoreCount > 0) parts.push(plural(scoreCount, 'score'));
+  if (expenseCount > 0) parts.push(plural(expenseCount, 'expense'));
+  if (parts.length === 0) return `Deleted ${name}.`;
+  const last = parts.pop();
+  return `Deleted ${[name, ...parts].join(', ')} and ${last}.`;
+}

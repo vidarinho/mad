@@ -6,6 +6,7 @@ import {
   addParticipant,
   applyUndo,
   deleteEntry,
+  deleteParticipant,
   newNight,
   updateEntry,
 } from './model.js';
@@ -20,9 +21,11 @@ import {
 import { loadState, saveState } from './storage.js';
 import { createSync } from './sync.js';
 import { renderSyncBar } from './syncbar.js';
-import { SYNC } from './copy.js';
+import { deletedPlayerMessage, SYNC } from './copy.js';
+import { setOpenRow } from './swipe.js';
 import { expensesView, gameView, gamesView, playersView, topListView } from './views.js';
-import { hideToast, openExpenseSheet, openNewNightDialog, openScoreSheet, showToast } from './sheets.js';
+import { hideLock, initLock, showLock } from './lock.js';
+import { closeDialogs, hideToast, openExpenseSheet, openNewNightDialog, openScoreSheet, showToast } from './sheets.js';
 
 function getStorage() {
   try {
@@ -42,6 +45,8 @@ const ui = {
   drafts: {},
   highlight: null,
   focus: null,
+  swipeOpen: null, // id of the player row that shows its Delete button
+  editPlayers: false,
   saveFailed: storage === null,
   // status null until the first reply from the server; busy and saving are UI only.
   sync: { status: null, notice: null, busy: null, saving: false, live: '' },
@@ -54,7 +59,33 @@ const tabs = [...document.querySelectorAll('.tab')];
 const SAVING_DELAY_MS = 400;
 let savingTimer = null;
 
-const renderSync = () => renderSyncBar({ mode: syncer.mode, ...ui.sync });
+// While locked the page holds no shared data and no bar (design 009).
+let locked = false;
+
+const renderSync = () => {
+  if (!locked) renderSyncBar({ mode: syncer.mode, ...ui.sync });
+};
+
+// The server refused the code (or there is none yet): empty the page of data and show the code screen.
+function lockApp(reason) {
+  locked = true;
+  closeDialogs();
+  hideToast();
+  app.replaceChildren();
+  document.body.classList.add('locked');
+  showLock(reason);
+}
+
+// The code was accepted, or the app does not need one (local-only): show the app again on the same tab.
+function openApp() {
+  locked = false;
+  document.body.classList.remove('locked');
+  hideLock();
+  render();
+  const heading = app.querySelector('h1');
+  heading?.setAttribute('tabindex', '-1');
+  heading?.focus();
+}
 
 function commit(next) {
   state = next;
@@ -72,10 +103,15 @@ function commit(next) {
 
 let replacedByRefresh = false;
 
-function onSyncChange({ state: next, status, notice }) {
+function onSyncChange({ state: next, status, notice, lock }) {
   clearTimeout(savingTimer);
   savingTimer = null;
   ui.sync.saving = false;
+  if (status === 'locked') {
+    ui.sync.status = null;
+    lockApp(lock);
+    return;
+  }
   ui.sync.status = status;
   if (notice) {
     ui.sync.notice = notice;
@@ -85,8 +121,9 @@ function onSyncChange({ state: next, status, notice }) {
     replacedByRefresh ||= JSON.stringify(next) !== JSON.stringify(state);
     state = next;
     ui.saveFailed = !saveState(storage, state);
-    render();
   }
+  if (locked) openApp();
+  else if (next) render();
   renderSync();
 }
 
@@ -120,6 +157,7 @@ async function retry() {
 }
 
 function render() {
+  if (locked) return;
   const views = {
     top: topListView,
     games: ui.gameId ? gameView : gamesView,
@@ -136,6 +174,20 @@ function render() {
   ui.focus = null;
   ui.highlight = null;
 }
+
+// A tap anywhere outside the open player row closes it. Only classes change, so the tap still does its own job.
+// Registered once; the id is compared on dataset so an unusual id cannot break a CSS selector.
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (!ui.swipeOpen) return;
+    if (e.target.closest?.('.swipe')?.dataset.id === ui.swipeOpen) return;
+    ui.swipeOpen = null;
+    const list = app.querySelector('.rows');
+    if (list) setOpenRow(list, null);
+  },
+  true,
+);
 
 function addNamed(kind, add, raw) {
   const result = add(state, raw);
@@ -173,6 +225,8 @@ const actions = {
   goTab(tab, focus = null) {
     ui.tab = tab;
     ui.gameId = null;
+    ui.swipeOpen = null;
+    ui.editPlayers = false;
     ui.errors = {};
     ui.focus = focus;
     window.scrollTo(0, 0);
@@ -190,6 +244,34 @@ const actions = {
   },
   addPlayer: (raw) => addNamed('player', addParticipant, raw),
   addGame: (raw) => addNamed('game', addActivity, raw),
+
+  toggleEditPlayers() {
+    ui.editPlayers = !ui.editPlayers;
+    ui.swipeOpen = null;
+    ui.focus = 'edit-players';
+    render();
+  },
+
+  // Deletes the player, their scores and every expense they paid or share. No confirm; Undo restores all of it.
+  deletePlayer(playerId) {
+    const sorted = [...state.participants].sort(byName);
+    const at = sorted.findIndex((p) => p.id === playerId);
+    const result = deleteParticipant(state, playerId);
+    if (!result.ok) return;
+    commit(result.state);
+    const next = sorted[at + 1] ?? sorted[at - 1];
+    ui.swipeOpen = null;
+    if (!next) ui.editPlayers = false;
+    // Focus must not fall to the page: next row's Delete in edit mode, the name field when the list is empty.
+    ui.focus = next ? (ui.editPlayers ? `delete-${next.id}` : null) : 'player-name';
+    render();
+    const { participant, undo } = result;
+    showToast(deletedPlayerMessage(participant.name, result.entryCount, result.expenseCount), () => {
+      commit(applyUndo(state, undo));
+      ui.highlight = participant.id;
+      render();
+    });
+  },
 
   openAddPoints(gameId, playerId) {
     const playerName = nameOf(state.participants, playerId);
@@ -307,5 +389,13 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('resize', renderSync);
 
-render();
+initLock({ unlock: (typed) => syncer.unlock(typed), retry: () => syncer.refresh() });
+
+// A phone without a code shows nothing until the server has answered: a code screen, or local-only.
+if (syncer.hasCode) {
+  render();
+} else {
+  locked = true;
+  document.body.classList.add('locked');
+}
 refresh(false);
