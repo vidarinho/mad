@@ -165,10 +165,10 @@ export function gameView({ state, ui, actions }) {
   }
   const names = new Map(state.participants.map((p) => [p.id, p.name]));
   const players = [...state.participants].sort(byName);
-  const scores = entriesForActivity(state, game.id).filter((e) => names.has(e.participantId)).reverse();
+  const scores = entriesForActivity(state, game.id).filter((e) => names.has(e.participantId));
   const now = Date.now();
 
-  const addPoints =
+  const playerList =
     players.length === 0
       ? emptyState('Add players first', 'Scores need a player.', {
           label: 'Go to Players',
@@ -178,53 +178,45 @@ export function gameView({ state, ui, actions }) {
           'ul',
           { class: 'rows' },
           players.map((p) => {
+            const own = scores.filter((s) => s.participantId === p.id);
             const total = participantActivityTotal(state, p.id, game.id);
+            const scored = own.length > 0;
+            const isNew = own.some((s) => s.id === ui.highlight);
             return h(
               'li',
-              {},
+              { class: `player-row${scored ? '' : ' unscored'}${isNew ? ' new' : ''}` },
               h(
                 'button',
                 {
                   type: 'button',
                   class: 'row row-button',
-                  'aria-label': `Add points for ${p.name}, ${total} in ${game.name}`,
+                  'aria-label': `Add points for ${p.name}, ${scored ? total : 'no score'} in ${game.name}`,
                   onclick: () => actions.openAddPoints(game.id, p.id),
                 },
                 h('span', { class: 'name' }, p.name),
-                h('span', { class: 'points', 'aria-hidden': 'true' }, total),
+                scored
+                  ? h('span', { class: 'points', 'aria-hidden': 'true' }, total)
+                  : h('span', { class: 'muted', 'aria-hidden': 'true' }, 'No score'),
               ),
+              scored &&
+                h(
+                  'div',
+                  { class: 'chips' },
+                  own.map((s) =>
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: `chip${ui.highlight === s.id ? ' new' : ''}`,
+                        'aria-label': `Edit score: ${p.name}, ${plural(s.points, 'point')}, ${relativeTime(s.createdAt, now)}`,
+                        onclick: () => actions.openEditScore(s.id),
+                      },
+                      String(s.points),
+                    ),
+                  ),
+                ),
             );
           }),
-        );
-
-  const scoreList =
-    scores.length === 0
-      ? h('p', { class: 'hint' }, 'No scores yet. Tap a player to add points.')
-      : h(
-          'ul',
-          { class: 'rows' },
-          scores.map((s) =>
-            h(
-              'li',
-              {},
-              h(
-                'button',
-                {
-                  type: 'button',
-                  class: `row row-button${ui.highlight === s.id ? ' new' : ''}`,
-                  'aria-label': `Edit score: ${names.get(s.participantId)}, ${plural(s.points, 'point')}, ${relativeTime(s.createdAt, now)}`,
-                  onclick: () => actions.openEditScore(s.id),
-                },
-                h(
-                  'span',
-                  { class: 'name stack', 'aria-hidden': 'true' },
-                  h('span', {}, names.get(s.participantId)),
-                  h('span', { class: 'muted' }, relativeTime(s.createdAt, now)),
-                ),
-                h('span', { class: 'points', 'aria-hidden': 'true' }, s.points),
-              ),
-            ),
-          ),
         );
 
   return h(
@@ -236,10 +228,9 @@ export function gameView({ state, ui, actions }) {
       h('button', { type: 'button', class: 'btn back', onclick: actions.closeGame }, '‹ Games'),
       h('h1', { class: 'page-title' }, game.name),
     ),
-    h('h2', { class: 'section-title' }, 'Add points'),
-    addPoints,
-    h('h2', { class: 'section-title' }, 'Scores in this game'),
-    scoreList,
+    h('h2', { class: 'section-title' }, 'Points'),
+    players.length > 0 && h('p', { class: 'hint' }, 'Tap a player to add points. Tap a score to change it.'),
+    playerList,
   );
 }
 

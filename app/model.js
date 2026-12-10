@@ -12,8 +12,10 @@ export function defaultMakeId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+// Trims and capitalises the first letter. The rest is kept as typed.
 export function normalizeName(raw) {
-  return String(raw ?? '').trim();
+  const name = String(raw ?? '').trim();
+  return name.charAt(0).toLocaleUpperCase() + name.slice(1);
 }
 
 function addNamed(state, key, rawName, makeId) {

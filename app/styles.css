@@ -143,6 +143,25 @@ button { font: inherit; color: inherit; }
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+.player-row { border-bottom: 1px solid var(--border); background: var(--surface-raised); box-shadow: inset 4px 0 0 var(--accent); }
+.player-row .row { border-bottom: 0; background: transparent; }
+.player-row.unscored { background: var(--bg); box-shadow: none; }
+.player-row.unscored .name { color: var(--text-muted); font-weight: 400; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 12px; }
+.chip {
+  min-width: 48px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.chip:active { background: var(--border); }
 .chevron { flex: none; font-size: 1.75rem; color: var(--text-muted); }
 
 .rank-row { min-height: 72px; }

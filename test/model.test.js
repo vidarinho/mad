@@ -20,6 +20,19 @@ test('normalizeName trims both ends', () => {
   assert.equal(normalizeName('  Ola  '), 'Ola');
 });
 
+test('normalizeName capitalises the first letter and keeps the rest', () => {
+  assert.equal(normalizeName('  ola  '), 'Ola');
+  assert.equal(normalizeName('ole petter'), 'Ole petter');
+  assert.equal(normalizeName('æsa'), 'Æsa');
+  assert.equal(normalizeName('mcDonald'), 'McDonald');
+  assert.equal(normalizeName('3-cushion'), '3-cushion');
+});
+
+test('a game name is saved with a capital first letter', () => {
+  const r = addActivity(createEmptyState(), 'darts', () => 'g1');
+  assert.equal(r.item.name, 'Darts');
+});
+
 test('addParticipant adds a trimmed name', () => {
   const r = addParticipant(createEmptyState(), '  Ola ', counter());
   assert.equal(r.ok, true);

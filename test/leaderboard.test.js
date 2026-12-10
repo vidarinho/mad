@@ -57,7 +57,9 @@ test('ranks 1, 2, 2, 4', () => {
 });
 
 test('tied players are sorted by name, ignoring case', () => {
-  const state = build(['zed', 'Anna', 'bob'], []);
+  // Names saved before auto-capitalise can still be lowercase.
+  const state = build(['Zed', 'Anna', 'Bob'], []);
+  state.participants = state.participants.map((p) => ({ ...p, name: p.name === 'Anna' ? p.name : p.name.toLowerCase() }));
   assert.deepEqual(computeLeaderboard(state).map((r) => r.name), ['Anna', 'bob', 'zed']);
 });
 
