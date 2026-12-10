@@ -1,4 +1,0 @@
-- 2026-12-09 | 001-score-tracker-v1 | designer | impeccable skill not available in the skill list; designed without it
-- 2026-12-09 | 001-score-tracker-v1 | product-manager, qa | Environment header says 'Is a git repository: false' (stale, from before git init); QA skipped git status/diff because of it
-- 2026-12-10 | 006-expenses | designer | The `impeccable` skill named in the designer instructions does not exist ("Unknown skill").
-- 2026-12-10 | 006-expenses | designer | `.staff/design/system.md` does not exist; the designer used 001-score-tracker-v1.md and app/styles.css as the design system.
