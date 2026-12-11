@@ -7,7 +7,9 @@ import {
   deleteActivity,
   deleteParticipant,
   newNight,
+  normalizeName,
   removeRanking,
+  renameActivity,
   saveRanking,
 } from './model.js';
 import {
@@ -35,9 +37,10 @@ import {
 import { loadState, saveState } from './storage.js';
 import { createSync } from './sync.js';
 import { renderSyncBar } from './syncbar.js';
-import { deletedGameMessage, deletedPlayerMessage, RANKING, SETUP, SYNC } from './copy.js';
+import { DELETE_GAME, deletedGameMessage, deletedPlayerMessage, RANKING, SETUP, SYNC } from './copy.js';
 import { isSetupEmpty, shouldShowWizard, WIZARD_STEPS, wizardBlocker } from './setup.js';
 import { setOpenRow } from './swipe.js';
+import { celebrate, initDisco, initSnow, winnerQuip } from './fx.js';
 import { expensesView, gameView, gamesView, playersView, rankingView, topListView, wizardView } from './views.js';
 import { hideLock, initLock, showLock } from './lock.js';
 import {
@@ -72,6 +75,7 @@ const ui = {
   swipeOpen: null, // id of the player or game row that shows its Delete button (one at a time)
   editPlayers: false,
   editGames: false,
+  renameGame: null, // { id, draft, error } while a game row on the Games tab shows its rename field (014)
   saveFailed: storage === null,
   wizard: null, // { step: 1 | 2 } while the setup wizard shows on this phone
   skipped: false, // "Skip setup" was used since the page was loaded
@@ -282,6 +286,7 @@ function addNamed(kind, add, raw) {
     commit(result.state);
     ui.errors[kind] = null;
     ui.drafts[kind] = '';
+    celebrate();
     ui.highlight = result.item.id;
     if (ui.wizard) {
       const count = kind === 'player' ? state.participants.length : state.activities.length;
@@ -325,6 +330,7 @@ const actions = {
     ui.swipeOpen = null;
     ui.editPlayers = false;
     ui.editGames = false;
+    ui.renameGame = null;
     ui.errors = {};
     ui.focus = focus;
     window.scrollTo(0, 0);
@@ -459,8 +465,10 @@ const actions = {
   saveRanking() {
     const { gameId, draft } = ui.ranking;
     if (!canSaveDraft(draft)) return;
-    const result = saveRanking(state, gameId, draftToRanking(draft, gameId));
+    const ranking = draftToRanking(draft, gameId);
+    const result = saveRanking(state, gameId, ranking);
     if (!result.ok) return;
+    const winners = ranking.players.filter((p) => p.place === 1).map((p) => nameOf(state.participants, p.participantId));
     commit(result.state);
     ui.ranking = null;
     ui.highlight = gameId;
@@ -468,7 +476,8 @@ const actions = {
     announce('');
     window.scrollTo(0, 0);
     render();
-    showToast(RANKING.saved(nameOf(state.activities, gameId)), undoer(result.undo));
+    showToast(`${RANKING.saved(nameOf(state.activities, gameId))} ${winnerQuip(winners)}`, undoer(result.undo));
+    celebrate(true);
   },
   removeRanking(gameId) {
     const result = removeRanking(state, gameId);
@@ -511,9 +520,52 @@ const actions = {
 
   toggleEditGames() {
     ui.editGames = !ui.editGames;
+    ui.renameGame = null;
     ui.swipeOpen = null;
     ui.focus = 'edit-games';
     render();
+  },
+
+  startRenameGame(gameId) {
+    const game = state.activities.find((a) => a.id === gameId);
+    if (!game) return;
+    ui.renameGame = { id: gameId, draft: game.name, error: null };
+    ui.swipeOpen = null;
+    ui.focus = 'rename-field';
+    render();
+  },
+  cancelRenameGame() {
+    const id = ui.renameGame?.id;
+    ui.renameGame = null;
+    ui.focus = id ? `rename-${id}` : null;
+    render();
+  },
+  saveRenameGame(raw) {
+    const { id } = ui.renameGame;
+    const result = renameActivity(state, id, raw);
+    if (!result.ok && result.error === 'missing') {
+      // The game was deleted on another phone.
+      ui.renameGame = null;
+      ui.focus = 'edit-games';
+      return render();
+    }
+    if (!result.ok) {
+      ui.renameGame = { id, draft: raw, error: { code: result.error, name: normalizeName(raw) } };
+      ui.focus = 'rename-field';
+      return render();
+    }
+    ui.renameGame = null;
+    ui.focus = `rename-${id}`;
+    if (result.unchanged) return render();
+    commit(result.state);
+    ui.highlight = id;
+    render();
+    const to = state.activities.find((a) => a.id === id).name;
+    showToast(DELETE_GAME.renamed(result.oldName, to), () => {
+      commit(applyUndo(state, result.undo));
+      ui.highlight = id;
+      render();
+    });
   },
 
   // Deletes the game and its scores. Expenses are not linked to games. No confirm; Undo restores all of it.
@@ -548,6 +600,7 @@ const actions = {
         ui.highlight = result.expense.id;
         ui.focus = 'add-expense';
         render();
+        celebrate();
         showToast(`Added ${expenseTitle(result.expense)} (${formatAmount(result.expense.amountCents)}).`, expenseUndoer(result.undo));
       },
     });
@@ -612,6 +665,8 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('resize', renderSync);
 
+initSnow(document.getElementById('snow-toggle'), storage);
+initDisco(document.getElementById('header-img'));
 initLock({ unlock: (typed) => syncer.unlock(typed), retry: () => syncer.refresh() });
 
 // A phone without a code shows nothing until the server has answered: a code screen, or local-only.

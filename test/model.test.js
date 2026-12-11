@@ -10,6 +10,7 @@ import {
   deleteParticipant,
   newNight,
   normalizeName,
+  renameActivity,
   removeRanking,
   saveRanking,
   MAX_NAME_LENGTH,
@@ -386,4 +387,31 @@ test('applyUndo ignores an unknown undo value', () => {
   const state = build(['Ola'], ['Darts']);
   assert.equal(applyUndo(state, undefined), state);
   assert.equal(applyUndo(state, { type: 'other' }), state);
+});
+
+test('014: renaming a game keeps its id and ranking, and Undo restores the old name', () => {
+  let state = addActivity(createEmptyState(), 'Darts', () => 'a1').state;
+  state = addActivity(state, 'Pool', () => 'a2').state;
+  const ranked = { ...state, rankings: [{ activityId: 'a1', players: [], didNotPlay: [] }] };
+  const result = renameActivity(ranked, 'a1', '  shuffleboard ');
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.state.activities, [{ id: 'a1', name: 'Shuffleboard' }, { id: 'a2', name: 'Pool' }]);
+  assert.equal(result.state.rankings, ranked.rankings);
+  assert.equal(result.oldName, 'Darts');
+  assert.deepEqual(applyUndo(result.state, result.undo).activities, ranked.activities);
+  assert.equal(ranked.activities[0].name, 'Darts');
+});
+
+test('014: a rename follows the add rules, and the same game may change only its letter case', () => {
+  let state = addActivity(createEmptyState(), 'Darts', () => 'a1').state;
+  state = addActivity(state, 'Pool', () => 'a2').state;
+  assert.deepEqual(renameActivity(state, 'a1', '   '), { ok: false, error: 'empty' });
+  assert.deepEqual(renameActivity(state, 'a1', 'x'.repeat(25)), { ok: false, error: 'too-long' });
+  assert.deepEqual(renameActivity(state, 'a1', 'pool'), { ok: false, error: 'duplicate' });
+  assert.deepEqual(renameActivity(state, 'nope', 'Golf'), { ok: false, error: 'missing' });
+  assert.equal(renameActivity(state, 'a1', 'DARTS').state.activities[0].name, 'DARTS');
+  const same = renameActivity(state, 'a1', ' Darts ');
+  assert.equal(same.ok, true);
+  assert.equal(same.unchanged, true);
+  assert.equal(same.state, state);
 });

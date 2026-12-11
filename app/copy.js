@@ -86,11 +86,17 @@ export function deletedPlayerMessage(name, rankingCount, expenseCount) {
 
 // Words for deleting a game. Same words as for players.
 export const DELETE_GAME = {
-  hint: 'Swipe a game left to delete, or tap Edit.',
+  hint: 'Swipe a game left to delete, or tap Edit to rename or delete.',
   edit: DELETE_PLAYER.edit,
   done: DELETE_PLAYER.done,
   delete: DELETE_PLAYER.delete,
   label: (name) => `Delete ${name}`,
+  rename: 'Rename',
+  renameLabel: (name) => `Rename ${name}`,
+  renameField: (name) => `New name for ${name}`,
+  save: 'Save',
+  cancel: 'Cancel',
+  renamed: (from, to) => `Renamed ${from} to ${to}.`,
 };
 
 // "Deleted Darts." / "Deleted Darts and its ranking."

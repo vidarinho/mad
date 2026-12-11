@@ -40,6 +40,24 @@ export function addActivity(state, rawName, makeId = defaultMakeId) {
   return addNamed(state, 'activities', rawName, makeId);
 }
 
+// Renames a game (014). The same rules as an add; the game itself may change only its letter case.
+// The id stays, so its ranking stays. A name that does not change gives unchanged: true and no new state.
+export function renameActivity(state, activityId, rawName) {
+  const index = state.activities.findIndex((a) => a.id === activityId);
+  if (index === -1) return { ok: false, error: 'missing' };
+  const old = state.activities[index];
+  const name = normalizeName(rawName);
+  if (name === '') return { ok: false, error: 'empty' };
+  if (name.length > MAX_NAME_LENGTH) return { ok: false, error: 'too-long' };
+  const lower = name.toLocaleLowerCase();
+  if (state.activities.some((a) => a.id !== activityId && a.name.toLocaleLowerCase() === lower)) {
+    return { ok: false, error: 'duplicate' };
+  }
+  if (name === old.name) return { ok: true, unchanged: true, state };
+  const activities = state.activities.with(index, { ...old, name });
+  return { ok: true, state: { ...state, activities }, oldName: old.name, undo: { type: 'rename-activity', activityId, name: old.name } };
+}
+
 export function canRecordPoints(state) {
   return state.participants.length > 0 && state.activities.length > 0;
 }
@@ -185,6 +203,11 @@ export function applyUndo(state, undo) {
         ...state,
         activities: reinsert(state.activities, [undo.activity]),
         rankings: restoreRankings(state.rankings, undo.changes),
+      };
+    case 'rename-activity':
+      return {
+        ...state,
+        activities: state.activities.map((a) => (a.id === undo.activityId ? { ...a, name: undo.name } : a)),
       };
     default:
       return state;

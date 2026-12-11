@@ -4,6 +4,7 @@ import { h } from './dom.js';
 import { DELETE_GAME, DELETE_PLAYER, nameError, RANKING, SETUP } from './copy.js';
 import { computeSettlement, expenseTitle, formatAmount, paidTotals } from './expenses.js';
 import { plural } from './format.js';
+import { snailRank } from './fx.js';
 import { computeLeaderboard, gameResult, participantTotal, rankingForActivity } from './leaderboard.js';
 import { canRecordPoints, MAX_NAME_LENGTH } from './model.js';
 import { attachRankDrag } from './drag.js';
@@ -93,6 +94,7 @@ export function topListView({ state, actions }) {
       }),
     );
   }
+  const snail = snailRank(rows);
   const hint =
     !notice &&
     state.rankings.length === 0 &&
@@ -119,7 +121,13 @@ export function topListView({ state, actions }) {
             'aria-label': `${row.rank}. ${row.name}, ${plural(row.total, 'point')}`,
           },
           h('span', { class: 'rank', 'aria-hidden': 'true' }, row.rank),
-          h('span', { class: 'name', 'aria-hidden': 'true' }, row.name),
+          h(
+            'span',
+            { class: 'name', 'aria-hidden': 'true' },
+            row.name,
+            row.rank === 1 && row.total > 0 && h('span', { class: 'badge crown' }, '\u{1F451}'),
+            row.rank === snail && h('span', { class: 'badge snail' }, '\u{1F40C}'),
+          ),
           h('span', { class: 'points', 'aria-hidden': 'true' }, row.total),
         ),
       ),
@@ -212,9 +220,29 @@ export function gamesView({ state, ui, actions }) {
           h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'),
         ];
         // In edit mode a row tap does nothing, so the front is not a button then.
-        const front = editing
-          ? h('div', { class: cls }, ...parts)
-          : h('button', { type: 'button', class: `${cls} row-button`, onclick: () => actions.openGame(game.id) }, ...parts);
+        let front;
+        if (editing && ui.renameGame?.id === game.id) front = renameRow(game, ui, actions);
+        else if (editing) {
+          // In edit mode the status and chevron give way to a Rename button.
+          parts.splice(
+            1,
+            2,
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn text rename-button',
+                'aria-label': DELETE_GAME.renameLabel(game.name),
+                'data-focus': `rename-${game.id}`,
+                onclick: () => actions.startRenameGame(game.id),
+              },
+              DELETE_GAME.rename,
+            ),
+          );
+          front = h('div', { class: cls }, ...parts);
+        } else {
+          front = h('button', { type: 'button', class: `${cls} row-button`, onclick: () => actions.openGame(game.id) }, ...parts);
+        }
         return swipeItem({
           id: game.id,
           open: ui.swipeOpen === game.id,
@@ -249,6 +277,50 @@ export function gamesView({ state, ui, actions }) {
     games.length === 0
       ? emptyState('No games yet', 'Add what you are playing, like Darts or Pool.')
       : [!editing && h('p', { class: 'muted hint-line' }, DELETE_GAME.hint), list],
+  );
+}
+
+// A game row in rename mode (014): the name field with Save and Cancel. Escape cancels.
+function renameRow(game, ui, actions) {
+  const rename = ui.renameGame;
+  const errorId = `rename-error-${game.id}`;
+  const input = h('input', {
+    type: 'text',
+    class: 'field',
+    maxlength: MAX_NAME_LENGTH,
+    autocomplete: 'off',
+    autocapitalize: 'words',
+    enterkeyhint: 'done',
+    'aria-label': DELETE_GAME.renameField(game.name),
+    'data-focus': 'rename-field',
+    'aria-invalid': rename.error ? 'true' : false,
+    'aria-describedby': rename.error ? errorId : false,
+    oninput: (e) => {
+      rename.draft = e.target.value;
+    },
+    onkeydown: (e) => {
+      if (e.key === 'Escape') actions.cancelRenameGame();
+    },
+  });
+  input.value = rename.draft;
+  return h(
+    'form',
+    {
+      class: 'row swipe-front rename-form',
+      novalidate: true,
+      onsubmit: (e) => {
+        e.preventDefault();
+        actions.saveRenameGame(input.value);
+      },
+    },
+    input,
+    rename.error && h('p', { id: errorId, class: 'error', role: 'alert' }, nameError('game', rename.error.code, rename.error.name)),
+    h(
+      'div',
+      { class: 'rename-actions' },
+      h('button', { type: 'button', class: 'btn secondary', onclick: actions.cancelRenameGame }, DELETE_GAME.cancel),
+      h('button', { type: 'submit', class: 'btn primary' }, DELETE_GAME.save),
+    ),
   );
 }
 
