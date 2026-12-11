@@ -8,12 +8,12 @@ The data is stored on a server (Upstash Redis, through one Vercel function) and 
 What it does:
 
 - **Players** and **Games**: add them by name. Names are trimmed, at most 24 characters, and unique ignoring case.
-- **Scores**: open a game, tap a player, enter whole points (0 or more), save. Several scores for the same player add up.
-- **Top list**: all players ranked by total points. Ties share a rank (1, 1, 3).
-- **Fix a mistake**: tap a score in a game to change or delete it. After every add, edit or delete a toast offers **Undo** for 6 seconds.
-- **Delete a player** (Players tab): swipe a row left and tap the red **Delete**, or tap **Edit** and then **Delete** on a row. This also deletes the player's scores and every expense the player paid or shares (the whole expense). There is no confirm; the toast says what went and offers **Undo**, which brings it all back.
-- **Delete a game** (Games tab): swipe a row left and tap the red **Delete**, or tap **Edit** and then **Delete** on a row. This also deletes the scores recorded in that game; expenses are not touched. There is no confirm; the toast says what went and offers **Undo**.
-- **New night** (Players tab): clears the scores, after a confirm. You choose to keep the players and games, or clear everything. When the data is shared, it clears for everyone.
+- **Rank a game**: open a game, tick who played, put them in order (drag the handle, or use the Move up and Move down buttons), turn on **Same place as above** for a shared place, and tap **Save ranking**. Place 1 gets N points plus 2 bonus, place 2 gets N - 1 plus 1 bonus, and so on (N = the number of players who played; shared places share points and bonus; at least 2 players). A game has one ranking; **Change ranking** replaces it and **Remove ranking** clears it.
+- **Top list**: all players ranked by the sum of their points over all ranked games. Ties share a rank (1, 1, 3).
+- **Fix a mistake**: after every save, change or removal of a ranking a toast offers **Undo** for 6 seconds.
+- **Delete a player** (Players tab): swipe a row left and tap the red **Delete**, or tap **Edit** and then **Delete** on a row. Every ranking the player was in is worked out again without them (the others keep their order and shared places, places close up; a ranking with fewer than 2 players left is removed). Every expense the player paid or shares is deleted too (the whole expense). There is no confirm; the toast says what went and offers **Undo**, which brings it all back.
+- **Delete a game** (Games tab): swipe a row left and tap the red **Delete**, or tap **Edit** and then **Delete** on a row. This also deletes the ranking of that game; expenses are not touched. There is no confirm; the toast says what went and offers **Undo**.
+- **New night** (Players tab): clears the rankings and expenses, after a confirm. You choose to keep the players and games, or clear everything. When the data is shared, it clears for everyone.
 
 ## Group code
 
@@ -67,7 +67,7 @@ Opening `app/index.html` directly from disk does not work, because browsers do n
 npm test
 ```
 
-Runs the unit tests with Node's built-in test runner. They cover the pure logic (`app/model.js`, `app/leaderboard.js`, `app/storage.js`, `app/keypad.js`, `app/format.js`), the shared storage client `app/sync.js` (including the code and lock handling), and the server code in `api/` and `lib/` (including the code check and the wrong-code counter). They need no network and no credentials. The screens (`app/views.js`, `app/sheets.js`, `app/syncbar.js`, `app/lock.js`, `app/main.js`) are checked by hand in a browser.
+Runs the unit tests with Node's built-in test runner. They cover the pure logic (`app/model.js`, `app/leaderboard.js`, `app/storage.js`, `app/ranking.js`, `app/format.js`), the shared storage client `app/sync.js` (including the code and lock handling), and the server code in `api/` and `lib/` (including the code check and the wrong-code counter). They need no network and no credentials. The screens (`app/views.js`, `app/sheets.js`, `app/syncbar.js`, `app/lock.js`, `app/main.js`) are checked by hand in a browser.
 
 One extra test file, `test/redis-store.live.test.js`, runs the real Redis scripts (the save and the wrong-code counter) against Upstash. It is skipped unless `KV_REST_API_URL` and `KV_REST_API_TOKEN` are set in your shell. It uses the keys `mad:test:state` and `mad:test:fail:*` and deletes them afterwards.
 
@@ -94,14 +94,15 @@ CI (`.github/workflows/ci.yml`) runs the tests on every push and pull request, b
 ```
 app/index.html, styles.css   page and styles (dark theme, mobile first)
 app/main.js                  loads state, handles actions, saves, renders
-app/views.js, sheets.js      screens, score sheet, confirm dialog, undo toast
+app/views.js, sheets.js      screens (including the ranking screen), expense sheet, confirm dialogs, undo toast
 app/swipe.js                 swipe-left rows on the Players and Games tabs
 app/syncbar.js               the Shared / Not saved / Offline bar (DOM only)
 app/lock.js                  the code screen (DOM only)
 app/sync.js                  load and save the shared data, conflicts, retry (no DOM)
 app/model.js                 state changes and input rules (pure)
 app/leaderboard.js           totals and ranking (pure)
-app/keypad.js, format.js     number pad and text helpers (pure)
+app/ranking.js, format.js    ranking rules (points, places, draft) and text helpers (pure)
+app/drag.js                  drag to reorder on the ranking screen
 app/storage.js               load and save as one versioned JSON value, plus the sync record and the stored code
 api/state.js                 Vercel function entry for /api/state
 lib/state-api.js             request handling, code check, validation, revision check

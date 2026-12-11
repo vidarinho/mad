@@ -9,7 +9,7 @@ import { clearCode, loadCode, loadSyncMeta, parseState, saveCode, saveSyncMeta }
 const TIMEOUT_MS = 8000;
 const CODE_HEADER = 'x-mad-code';
 
-const isEmpty = (s) => s.participants.length + s.activities.length + s.entries.length + s.expenses.length === 0;
+const isEmpty = (s) => s.participants.length + s.activities.length + s.rankings.length + s.expenses.length === 0;
 
 async function request(fetchFn, url, init) {
   try {

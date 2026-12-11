@@ -1,4 +1,4 @@
-// UI words in one place. Use these terms everywhere: Player, Game, Score, Top list.
+// UI words in one place. Use these terms everywhere: Player, Game, Ranking, Top list.
 
 import { plural } from './format.js';
 
@@ -14,6 +14,7 @@ export const TERMS = {
 };
 
 export function nameError(kind, error, name) {
+  if (error === 'need') return kind === 'player' ? SETUP.playersNeedError : SETUP.gamesNeedError;
   if (kind === 'player') {
     if (error === 'empty') return 'Write a name for the player.';
     if (error === 'too-long') return 'Use at most 24 characters.';
@@ -77,14 +78,10 @@ export const DELETE_PLAYER = {
   label: (name) => `Delete ${name}`,
 };
 
-// "Deleted Kari." / "Deleted Kari and 3 scores." / "Deleted Kari, 3 scores and 2 expenses." Parts that are 0 are left out.
-export function deletedPlayerMessage(name, scoreCount, expenseCount) {
-  const parts = [];
-  if (scoreCount > 0) parts.push(plural(scoreCount, 'score'));
-  if (expenseCount > 0) parts.push(plural(expenseCount, 'expense'));
-  if (parts.length === 0) return `Deleted ${name}.`;
-  const last = parts.pop();
-  return `Deleted ${[name, ...parts].join(', ')} and ${last}.`;
+// "Deleted Kari." / "Deleted Kari from 3 rankings." / "Deleted Kari from 3 rankings and 2 expenses." Parts that are 0 are left out.
+export function deletedPlayerMessage(name, rankingCount, expenseCount) {
+  const from = rankingCount > 0 ? `${name} from ${plural(rankingCount, 'ranking')}` : name;
+  return expenseCount > 0 ? `Deleted ${from} and ${plural(expenseCount, 'expense')}.` : `Deleted ${from}.`;
 }
 
 // Words for deleting a game. Same words as for players.
@@ -96,5 +93,74 @@ export const DELETE_GAME = {
   label: (name) => `Delete ${name}`,
 };
 
-// "Deleted Darts." / "Deleted Darts and 1 score." / "Deleted Darts and 3 scores."
-export const deletedGameMessage = (name, scoreCount) => deletedPlayerMessage(name, scoreCount, 0);
+// "Deleted Darts." / "Deleted Darts and its ranking."
+export const deletedGameMessage = (name, ranked) => (ranked ? `Deleted ${name} and its ranking.` : `Deleted ${name}.`);
+
+// Words for ranking a game (design 012). "Rank" is the verb; "Place" is the position; "Points" includes the bonus.
+export const RANKING = {
+  resultsTitle: (n) => `Results (${n})`,
+  noRankingTitle: 'No ranking yet',
+  noRankingBody: 'Put the players in order to give points.',
+  needTwoBody: 'Add at least 2 players to rank this game.',
+  rankButton: 'Rank players',
+  change: 'Change ranking',
+  remove: 'Remove ranking',
+  screenTitle: (game) => `Rank ${game}`,
+  cancel: 'Cancel',
+  hint: 'Put the players in order, best first. Drag the handle, or use the arrow buttons.',
+  whoPlayed: (n, total) => `Who played (${n} of ${total})`,
+  order: 'Order',
+  played: (name) => `${name} played`,
+  moveUp: (name) => `Move ${name} up`,
+  moveDown: (name) => `Move ${name} down`,
+  sameAbove: 'Same place as above',
+  samePlaceAs: (name) => `Same place as ${name}`,
+  save: 'Save ranking',
+  nobodyTicked: 'Nobody ticked. Tick the players who played.',
+  needTwo: 'Tick at least 2 players to save.',
+  didNotPlay: (names) => `Did not play: ${names.join(', ')}`,
+  placeWord: 'Place',
+  pointsLine: (row) => {
+    const base = row.bonus > 0 ? `${plural(row.points, 'point')} + ${row.bonus} bonus` : plural(row.points, 'point');
+    return row.shared ? `${base}, shared` : base;
+  },
+  saved: (game) => `Saved ranking for ${game}.`,
+  removed: (game) => `Removed ranking for ${game}.`,
+  discardTitle: 'Throw away this ranking?',
+  discardBody: 'Your changes to the order will be lost.',
+  discardKeep: 'Keep ranking',
+  discardThrow: 'Throw away',
+  ranked: 'Ranked',
+  notRanked: 'Not ranked',
+  topHint: 'No points yet. Open Games and rank a game.',
+  addedLive: (name, count) => `${name} added at the bottom. ${plural(count, 'player')}.`,
+  removedLive: (name, count) => `${name} removed from the order. ${plural(count, 'player')}.`,
+  placeLive: (name, place, count, total) => `${name}, place ${place} of ${count}, ${plural(total, 'point')}`,
+  tieOn: (name, place) => `${name} now shares place ${place}.`,
+  tieOff: (name, place) => `${name} no longer shares a place. Now place ${place}.`,
+  edge: (name, first) => `${name} is already ${first ? 'first' : 'last'}.`,
+};
+
+// Words for the setup wizard and the Add menu (design 011). The wizard is "Set up" in the UI, never "wizard".
+export const SETUP = {
+  step: (n, total) => `Step ${n} of ${total}`,
+  skip: 'Skip setup',
+  playersTitle: 'Who is playing?',
+  playersHint: 'Add everyone playing tonight. You can add more later.',
+  playersNeed: 'Add at least 1 player, or skip setup.',
+  playersNeedError: 'Add at least one player to continue.',
+  gamesTitle: 'What are you playing?',
+  gamesHint: 'Add the games for tonight, like Darts or Pool. You can add more later.',
+  gamesNeed: 'Add at least 1 game to start, or skip setup.',
+  gamesNeedError: 'Add at least one game to start.',
+  added: (n) => `Added (${n})`,
+  addedLive: (name, count, kind) => `Added ${name}. ${plural(count, kind)}.`,
+  next: 'Next',
+  back: 'Back',
+  start: 'Start',
+  addButton: 'Add',
+  menuTitle: 'Add',
+  menuPlayer: 'Add player',
+  menuGame: 'Add game',
+  menuClose: 'Close',
+};

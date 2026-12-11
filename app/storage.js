@@ -3,6 +3,7 @@
 
 import { MAX_AMOUNT_CENTS } from './expenses.js';
 import { createEmptyState, STATE_VERSION } from './model.js';
+import { hasValidPlaces, MIN_RANKED } from './ranking.js';
 
 export const STORAGE_KEY = 'mad-score-tracker';
 export const SYNC_KEY = 'mad-score-tracker-sync';
@@ -10,15 +11,24 @@ export const CODE_KEY = 'mad-score-tracker-code';
 
 const isText = (v) => typeof v === 'string' && v !== '';
 const isNamed = (v) => v !== null && typeof v === 'object' && isText(v.id) && typeof v.name === 'string';
-const isEntry = (v) =>
+const isUnique = (list) => new Set(list).size === list.length;
+
+const isPlaced = (v) => v !== null && typeof v === 'object' && isText(v.participantId);
+
+// Places must follow standard competition ranking, so every phone derives the same points (decision 007).
+const isRanking = (v) =>
   v !== null &&
   typeof v === 'object' &&
-  isText(v.id) &&
-  isText(v.participantId) &&
   isText(v.activityId) &&
-  Number.isSafeInteger(v.points) &&
-  v.points >= 0 &&
-  Number.isFinite(v.createdAt);
+  Array.isArray(v.players) &&
+  v.players.length >= MIN_RANKED &&
+  v.players.every(isPlaced) &&
+  isUnique(v.players.map((p) => p.participantId)) &&
+  hasValidPlaces(v.players) &&
+  Array.isArray(v.didNotPlay) &&
+  v.didNotPlay.every(isText) &&
+  isUnique(v.didNotPlay) &&
+  !v.didNotPlay.some((id) => v.players.some((p) => p.participantId === id));
 
 const isExpense = (v) =>
   v !== null &&
@@ -34,18 +44,20 @@ const isExpense = (v) =>
   v.sharerIds.every(isText) &&
   Number.isFinite(v.createdAt);
 
-// Version 1 (before expenses) is migrated to the current version with no expenses (decision 003).
+// Versions 1 and 2 are migrated to the current version: players, games and expenses are kept, and the
+// hand-entered scores are dropped (owner, 2026-12-11; decision 007). Version 1 also gets no expenses (decision 003).
 export function parseState(text) {
   const data = JSON.parse(text);
   if (data === null || typeof data !== 'object') return null;
-  if (data.version !== STATE_VERSION && data.version !== 1) return null;
-  const { participants, activities, entries } = data;
-  const expenses = data.version === 1 ? [] : data.expenses;
+  const { version, participants, activities } = data;
+  if (version !== STATE_VERSION && version !== 2 && version !== 1) return null;
+  const expenses = version === 1 ? [] : data.expenses;
+  const rankings = version === STATE_VERSION ? data.rankings : [];
   if (!Array.isArray(participants) || !participants.every(isNamed)) return null;
   if (!Array.isArray(activities) || !activities.every(isNamed)) return null;
-  if (!Array.isArray(entries) || !entries.every(isEntry)) return null;
+  if (!Array.isArray(rankings) || !rankings.every(isRanking) || !isUnique(rankings.map((r) => r.activityId))) return null;
   if (!Array.isArray(expenses) || !expenses.every(isExpense)) return null;
-  return { version: STATE_VERSION, participants, activities, entries, expenses };
+  return { version: STATE_VERSION, participants, activities, rankings, expenses };
 }
 
 // Never throws. Anything missing, broken or from another version gives an empty state.

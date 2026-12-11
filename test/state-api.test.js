@@ -6,7 +6,7 @@ import { createEmptyState, STATE_VERSION } from '../app/model.js';
 import { build } from './helpers.js';
 
 const URL_ = 'http://localhost/api/state';
-const state = () => build(['Ola'], ['Darts'], [['Ola', 'Darts', 3]]);
+const state = () => build(['Ola', 'Per'], ['Darts'], [['Darts', ['Ola', 'Per']]]);
 
 const CODE = '123456';
 const guard = { passcode: CODE };
@@ -77,8 +77,10 @@ test('bad JSON, a bad baseRev or a wrong state shape gets 400', async () => {
     { baseRev: 0 },
     { baseRev: 0, state: null },
     { baseRev: 0, state: 'text' },
-    { baseRev: 0, state: { ...state(), version: 3 } },
-    { baseRev: 0, state: { ...state(), entries: [{ id: 'x' }] } },
+    { baseRev: 0, state: { ...state(), version: 4 } },
+    { baseRev: 0, state: { ...state(), rankings: [{ activityId: 'x' }] } },
+    // Places that are not 1, 1, 3, 4: every phone must get the same points, so the server refuses them.
+    { baseRev: 0, state: { ...state(), rankings: [{ activityId: 'a-Darts', players: [{ participantId: 'p-Ola', place: 1 }, { participantId: 'p-Per', place: 3 }], didNotPlay: [] }] } },
   ];
   for (const body of bad) {
     assert.deepEqual(await check(await put(store, body), 400), { error: 'invalid' }, JSON.stringify(body));
@@ -91,14 +93,16 @@ test('a PUT without a JSON content type gets 400', async () => {
   assert.deepEqual(await check(response, 400), { error: 'invalid' });
 });
 
-test('a version 1 state is stored as version 2', async () => {
-  const store = memoryStore();
-  const v1 = { version: 1, participants: [{ id: 'p1', name: 'Ola' }], activities: [], entries: [] };
-  await check(await put(store, { baseRev: 0, state: v1 }), 200);
-  const body = await check(await get(store), 200);
-  assert.equal(body.state.version, STATE_VERSION);
-  assert.deepEqual(body.state.participants, v1.participants);
-  assert.deepEqual(body.state.expenses, []);
+test('a version 1 or 2 state from an old app gets 400 old-version and leaves the shared data alone', async () => {
+  const entries = [{ id: 'e1', participantId: 'p1', activityId: 'a1', points: 5, createdAt: 1 }];
+  const v1 = { version: 1, participants: [{ id: 'p1', name: 'Ola' }], activities: [{ id: 'a1', name: 'Darts' }], entries };
+  for (const old of [v1, { ...v1, version: 2, expenses: [] }]) {
+    const store = memoryStore();
+    await check(await put(store, { baseRev: 0, state: state() }), 200);
+    const before = await check(await get(store), 200);
+    assert.deepEqual(await check(await put(store, { baseRev: before.rev, state: old }), 400), { error: 'old-version' });
+    assert.deepEqual(await check(await get(store), 200), before);
+  }
 });
 
 test('unknown fields in the state are not stored', async () => {
@@ -146,7 +150,7 @@ test('a store that throws gets 503 storage with no internal text', async () => {
 
 // The group code (spec 009, decision 006)
 
-const SECRET_DATA = () => build(['Ola'], ['Darts'], [['Ola', 'Darts', 3]]);
+const SECRET_DATA = () => build(['Ola', 'Per'], ['Darts'], [['Darts', ['Ola', 'Per']]]);
 const asRequest = (headers, method = 'GET', ip) =>
   new Request(URL_, {
     method,

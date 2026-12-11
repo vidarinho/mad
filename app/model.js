@@ -1,11 +1,13 @@
 // Pure state functions and input validation. No DOM, no storage.
 // Every change function returns a new state and never mutates its input.
 
-export const STATE_VERSION = 2;
+import { hasValidPlaces, MIN_RANKED, withoutPlayer } from './ranking.js';
+
+export const STATE_VERSION = 3;
 export const MAX_NAME_LENGTH = 24;
 
 export function createEmptyState() {
-  return { version: STATE_VERSION, participants: [], activities: [], entries: [], expenses: [] };
+  return { version: STATE_VERSION, participants: [], activities: [], rankings: [], expenses: [] };
 }
 
 export function defaultMakeId() {
@@ -38,65 +40,61 @@ export function addActivity(state, rawName, makeId = defaultMakeId) {
   return addNamed(state, 'activities', rawName, makeId);
 }
 
-// Whole numbers 0 or more, digits only. Returns a number or null.
-export function parsePoints(raw) {
-  const text = String(raw ?? '').trim();
-  if (!/^\d+$/.test(text)) return null;
-  const value = Number(text);
-  return Number.isSafeInteger(value) ? value : null;
-}
-
 export function canRecordPoints(state) {
   return state.participants.length > 0 && state.activities.length > 0;
 }
 
-export function addEntry(
-  state,
-  { participantId, activityId, rawPoints },
-  makeId = defaultMakeId,
-  now = Date.now,
-) {
-  if (!state.participants.some((p) => p.id === participantId)) {
+const rankingOf = (state, activityId) => state.rankings.find((r) => r.activityId === activityId) ?? null;
+
+// Saves the ranking of one game and replaces the old one (one ranking per game). `draft` is
+// { players: [{ participantId, place }], didNotPlay: [participantId] }, see ranking.js.
+export function saveRanking(state, activityId, { players, didNotPlay = [] }) {
+  if (!state.activities.some((a) => a.id === activityId)) return { ok: false, error: 'no-activity' };
+  if (players.length < MIN_RANKED) return { ok: false, error: 'too-few' };
+  const ids = players.map((p) => p.participantId);
+  if (new Set(ids).size !== ids.length || !ids.every((id) => state.participants.some((p) => p.id === id))) {
     return { ok: false, error: 'no-participant' };
   }
-  if (!state.activities.some((a) => a.id === activityId)) {
-    return { ok: false, error: 'no-activity' };
-  }
-  const points = parsePoints(rawPoints);
-  if (points === null) return { ok: false, error: 'invalid-points' };
-  const entry = { id: makeId(), participantId, activityId, points, createdAt: now() };
+  if (!hasValidPlaces(players)) return { ok: false, error: 'invalid-places' };
+  const ranking = {
+    activityId,
+    players: players.map(({ participantId, place }) => ({ participantId, place })),
+    didNotPlay: didNotPlay.filter((id) => !ids.includes(id) && state.participants.some((p) => p.id === id)),
+  };
+  const before = rankingOf(state, activityId);
+  const index = state.rankings.findIndex((r) => r.activityId === activityId);
   return {
     ok: true,
-    state: { ...state, entries: [...state.entries, entry] },
-    entry,
-    undo: { type: 'add', entryId: entry.id },
+    state: {
+      ...state,
+      rankings: before
+        ? state.rankings.map((r) => (r === before ? ranking : r))
+        : [...state.rankings, ranking],
+    },
+    ranking,
+    undo: { type: 'rankings', changes: [{ activityId, before, index }] },
   };
 }
 
-export function updateEntry(state, entryId, rawPoints) {
-  const old = state.entries.find((e) => e.id === entryId);
-  if (!old) return { ok: false, error: 'no-entry' };
-  const points = parsePoints(rawPoints);
-  if (points === null) return { ok: false, error: 'invalid-points' };
-  const entry = { ...old, points };
+// Clears the ranking of one game. The game stays.
+export function removeRanking(state, activityId) {
+  const index = state.rankings.findIndex((r) => r.activityId === activityId);
+  if (index === -1) return { ok: false, error: 'no-ranking' };
+  const before = state.rankings[index];
   return {
     ok: true,
-    state: { ...state, entries: state.entries.map((e) => (e.id === entryId ? entry : e)) },
-    entry,
-    undo: { type: 'edit', entryId, points: old.points },
+    state: { ...state, rankings: state.rankings.filter((r) => r !== before) },
+    undo: { type: 'rankings', changes: [{ activityId, before, index }] },
   };
 }
 
-export function deleteEntry(state, entryId) {
-  const index = state.entries.findIndex((e) => e.id === entryId);
-  if (index === -1) return { ok: false, error: 'no-entry' };
-  const entry = state.entries[index];
-  return {
-    ok: true,
-    state: { ...state, entries: state.entries.filter((e) => e.id !== entryId) },
-    entry,
-    undo: { type: 'delete', entry, index },
-  };
+// Puts rankings back as they were. `changes` is [{ activityId, before, index }]: before null means there was none.
+function restoreRankings(rankings, changes) {
+  const touched = new Set(changes.map((c) => c.activityId));
+  const next = rankings.filter((r) => !touched.has(r.activityId));
+  const back = changes.filter((c) => c.before).sort((a, b) => a.index - b.index);
+  for (const { before, index } of back) next.splice(Math.min(index, next.length), 0, before);
+  return next;
 }
 
 // Puts back items that were removed, each at its old index. `removed` is [{ item, index }] in
@@ -113,92 +111,88 @@ function reinsert(list, removed) {
 const removedFrom = (list, isGone) =>
   list.flatMap((item, index) => (isGone(item) ? [{ item, index }] : []));
 
-// Deletes a player, every score of the player and every expense the player paid or shares (the whole
-// expense, not a re-split). Never blocked. One `undo` value brings all of it back with the same ids and order.
+// Deletes a player and every expense the player paid or shares (the whole expense, not a re-split).
+// Every ranking is worked out again without the player (places close up, N shrinks); a ranking with
+// fewer than 2 players left is removed. Never blocked. One `undo` value brings back the player, the
+// expenses and the earlier rankings exactly.
 export function deleteParticipant(state, participantId) {
   const index = state.participants.findIndex((p) => p.id === participantId);
   if (index === -1) return { ok: false, error: 'no-participant' };
   const participant = state.participants[index];
-  const entries = removedFrom(state.entries, (e) => e.participantId === participantId);
   const expenses = removedFrom(
     state.expenses,
     (e) => e.payerId === participantId || e.sharerIds.includes(participantId),
   );
-  const gone = (removed) => new Set(removed.map((r) => r.item.id));
-  const goneEntries = gone(entries);
-  const goneExpenses = gone(expenses);
+  const goneExpenses = new Set(expenses.map((r) => r.item.id));
+  const changes = [];
+  const rankings = state.rankings.flatMap((ranking, at) => {
+    const next = withoutPlayer(ranking, participantId);
+    if (next === ranking) return [ranking];
+    changes.push({ activityId: ranking.activityId, before: ranking, index: at });
+    return next ? [next] : [];
+  });
   return {
     ok: true,
     state: {
       ...state,
       participants: state.participants.filter((p) => p.id !== participantId),
-      entries: state.entries.filter((e) => !goneEntries.has(e.id)),
+      rankings,
       expenses: state.expenses.filter((e) => !goneExpenses.has(e.id)),
     },
     participant,
-    entryCount: entries.length,
+    // Rankings the player took part in (a ranking that only listed them as "did not play" is not counted).
+    rankingCount: changes.filter((c) => c.before.players.some((p) => p.participantId === participantId)).length,
     expenseCount: expenses.length,
-    undo: { type: 'delete-participant', participant: { item: participant, index }, entries, expenses },
+    undo: { type: 'delete-participant', participant: { item: participant, index }, changes, expenses },
   };
 }
 
-// Deletes a game and every score recorded in it. Expenses have no link to games and are not touched.
-// One `undo` value brings the game and its scores back with the same ids and order.
+// Deletes a game and its ranking. Expenses have no link to games and are not touched.
+// One `undo` value brings the game and its ranking back with the same ids and order.
 export function deleteActivity(state, activityId) {
   const index = state.activities.findIndex((a) => a.id === activityId);
   if (index === -1) return { ok: false, error: 'no-activity' };
   const activity = state.activities[index];
-  const entries = removedFrom(state.entries, (e) => e.activityId === activityId);
-  const goneEntries = new Set(entries.map((r) => r.item.id));
+  const at = state.rankings.findIndex((r) => r.activityId === activityId);
+  const changes = at === -1 ? [] : [{ activityId, before: state.rankings[at], index: at }];
   return {
     ok: true,
     state: {
       ...state,
       activities: state.activities.filter((a) => a.id !== activityId),
-      entries: state.entries.filter((e) => !goneEntries.has(e.id)),
+      rankings: state.rankings.filter((r) => r.activityId !== activityId),
     },
     activity,
-    entryCount: entries.length,
-    undo: { type: 'delete-activity', activity: { item: activity, index }, entries },
+    ranked: at !== -1,
+    undo: { type: 'delete-activity', activity: { item: activity, index }, changes },
   };
 }
 
-// Reverses one add, edit or delete using the `undo` value that it returned.
+// Reverses one ranking save or removal, or one delete, using the `undo` value that it returned.
 export function applyUndo(state, undo) {
   switch (undo?.type) {
+    case 'rankings':
+      return { ...state, rankings: restoreRankings(state.rankings, undo.changes) };
     case 'delete-participant':
       return {
         ...state,
         participants: reinsert(state.participants, [undo.participant]),
-        entries: reinsert(state.entries, undo.entries),
+        rankings: restoreRankings(state.rankings, undo.changes),
         expenses: reinsert(state.expenses, undo.expenses),
       };
     case 'delete-activity':
       return {
         ...state,
         activities: reinsert(state.activities, [undo.activity]),
-        entries: reinsert(state.entries, undo.entries),
+        rankings: restoreRankings(state.rankings, undo.changes),
       };
-    case 'add':
-      return { ...state, entries: state.entries.filter((e) => e.id !== undo.entryId) };
-    case 'edit':
-      return {
-        ...state,
-        entries: state.entries.map((e) => (e.id === undo.entryId ? { ...e, points: undo.points } : e)),
-      };
-    case 'delete': {
-      if (state.entries.some((e) => e.id === undo.entry.id)) return state;
-      const entries = [...state.entries];
-      entries.splice(Math.min(undo.index, entries.length), 0, undo.entry);
-      return { ...state, entries };
-    }
     default:
       return state;
   }
 }
 
-// Clears all scores and expenses. With keepLists the players and games stay; without it everything goes.
+// Clears all rankings and expenses. With keepLists the players and games stay; without it everything goes.
 export function newNight(state, { keepLists }) {
-  if (keepLists) return { ...state, entries: [], expenses: [] };
+  if (keepLists) return { ...state, rankings: [], expenses: [] };
   return createEmptyState();
 }

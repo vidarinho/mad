@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSync, getShared, putShared } from '../app/sync.js';
 import { CODE_KEY, loadCode, loadState, loadSyncMeta, saveState, saveSyncMeta, STORAGE_KEY, SYNC_KEY } from '../app/storage.js';
-import { addEntry, applyUndo, createEmptyState, deleteEntry, deleteParticipant, newNight, updateEntry } from '../app/model.js';
+import { applyUndo, createEmptyState, deleteParticipant, newNight, removeRanking, saveRanking } from '../app/model.js';
 import { addExpense, applyExpenseUndo, computeSettlement, deleteExpense, paidTotals } from '../app/expenses.js';
 import { computeLeaderboard, participantTotal } from '../app/leaderboard.js';
 import { handleState } from '../lib/state-api.js';
@@ -72,9 +72,13 @@ function phone(net, { state = createEmptyState(), storage = unlocked(), fetchFn 
   return p;
 }
 
-const ola = () => build(['Ola'], ['Darts']);
-const addScore = (state, who, points) =>
-  addEntry(state, { participantId: `p-${who}`, activityId: 'a-Darts', rawPoints: String(points) }).state;
+const ola = () => build(['Ola', 'Per'], ['Darts']); // a ranking needs 2 players
+// Ranks Darts with `first` on top. Ola first gives Ola 4 and Per 2; Per first gives Per 4 and Ola 2.
+const rank = (state, first = 'Ola') => {
+  const second = first === 'Ola' ? 'Per' : 'Ola';
+  const players = [{ participantId: `p-${first}`, place: 1 }, { participantId: `p-${second}`, place: 2 }];
+  return saveRanking(state, 'a-Darts', { players }).state;
+};
 const total = (p, who = 'Ola') => participantTotal(p.state, `p-${who}`);
 const CONFLICT = 'conflict';
 
@@ -86,11 +90,11 @@ test('AC1: phone B opens the app and shows what phone A saved', async () => {
   await a.sync.start();
   assert.equal(a.status, 'synced');
   await a.commit(ola());
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   const b = phone(net);
   await b.sync.start();
   assert.equal(b.status, 'synced');
-  assert.deepEqual(computeLeaderboard(b.state).map((r) => [r.name, r.total]), [['Ola', 3]]);
+  assert.deepEqual(computeLeaderboard(b.state).map((r) => [r.name, r.total]), [['Ola', 4], ['Per', 2]]);
   assert.deepEqual(b.state.activities.map((g) => g.name), ['Darts']);
   assert.deepEqual(loadState(b.storage), b.state);
 });
@@ -111,9 +115,9 @@ test('AC2: an expense that phone A adds shows the same totals on phone B after R
   assert.deepEqual(computeSettlement(b.state), computeSettlement(a.state));
 });
 
-test('AC4: an edited score, a deleted expense and an Undo all reach phone B', async () => {
+test('AC4: a changed ranking, a deleted expense, a removed ranking and an Undo all reach phone B', async () => {
   const net = network();
-  const start = addScore(build(['Ola', 'Per'], ['Darts']), 'Ola', 3);
+  const start = rank(build(['Ola', 'Per'], ['Darts']));
   const a = phone(net, { state: start });
   await a.sync.start();
   const input = { payerId: 'p-Ola', rawAmount: '100', what: '', sharerIds: ['p-Ola', 'p-Per'] };
@@ -121,27 +125,28 @@ test('AC4: an edited score, a deleted expense and an Undo all reach phone B', as
   const b = phone(net);
   await b.sync.start();
 
-  const entryId = a.state.entries[0].id;
-  await a.commit(updateEntry(a.state, entryId, '5').state);
+  await a.commit(rank(a.state, 'Per'));
   const del = deleteExpense(a.state, a.state.expenses[0].id);
   await a.commit(del.state);
   await a.commit(applyExpenseUndo(a.state, del.undo));
   await b.sync.refresh();
-  assert.equal(total(b), 5);
+  assert.equal(total(b), 2);
   assert.equal(b.state.expenses.length, 1);
 
-  const delEntry = deleteEntry(a.state, entryId);
-  await a.commit(delEntry.state);
-  await a.commit(applyUndo(a.state, delEntry.undo));
+  const removed = removeRanking(a.state, 'a-Darts');
+  await a.commit(removed.state);
   await b.sync.refresh();
-  assert.equal(total(b), 5);
+  assert.equal(total(b), 0);
+  await a.commit(applyUndo(a.state, removed.undo));
+  await b.sync.refresh();
+  assert.equal(total(b), 2);
 });
 
 // Delete a player (008)
 
 test('008 AC14, AC16: a deleted player, with scores and expenses, leaves phone B on Refresh and comes back with Undo', async () => {
   const net = network();
-  const start = addScore(addScore(build(['Ola', 'Per'], ['Darts']), 'Ola', 3), 'Per', 4);
+  const start = rank(build(['Ola', 'Per'], ['Darts']));
   const input = { payerId: 'p-Ola', rawAmount: '100', what: '', sharerIds: ['p-Ola', 'p-Per'] };
   const a = phone(net, { state: addExpense(start, input).state });
   await a.sync.start();
@@ -153,28 +158,28 @@ test('008 AC14, AC16: a deleted player, with scores and expenses, leaves phone B
   await a.commit(deleted.state);
   await b.sync.refresh();
   assert.deepEqual(b.state.participants.map((p) => p.name), ['Per']);
-  assert.equal(b.state.entries.length, 1);
+  assert.deepEqual(b.state.rankings, []); // 1 player is left, so the ranking is removed
   assert.deepEqual(b.state.expenses, []);
 
   await a.commit(applyUndo(a.state, deleted.undo));
   await b.sync.refresh();
   assert.deepEqual(b.state, a.state);
   assert.deepEqual(b.state.participants.map((p) => p.name), ['Ola', 'Per']);
-  assert.equal(total(b), 3);
+  assert.equal(total(b), 4);
   assert.equal(b.state.expenses.length, 1);
 });
 
-test('008 AC15: a score that phone B adds for a player that phone A deleted is refused', async () => {
+test('008 AC15: a ranking that phone B saves for a player that phone A deleted is refused', async () => {
   const net = network();
   const a = phone(net, { state: build(['Ola', 'Per'], ['Darts']) });
   await a.sync.start();
   const b = phone(net);
   await b.sync.start();
   await a.commit(deleteParticipant(a.state, 'p-Ola').state);
-  await b.commit(addScore(b.state, 'Ola', 5));
+  await b.commit(rank(b.state));
   assert.equal(b.notice, CONFLICT);
   assert.deepEqual(b.state.participants.map((p) => p.name), ['Per']);
-  assert.deepEqual(b.state.entries, []);
+  assert.deepEqual(b.state.rankings, []);
 });
 
 // Edits at the same time
@@ -186,34 +191,34 @@ test('AC5 and AC6: a stale save is refused, the newest data is shown, and the re
   const b = phone(net);
   await b.sync.start();
 
-  await a.commit(addScore(a.state, 'Ola', 3));
-  await b.commit(addScore(b.state, 'Ola', 4));
+  await a.commit(rank(a.state));
+  await b.commit(rank(b.state, 'Per'));
   assert.equal(b.notice, CONFLICT);
   assert.equal(b.status, 'synced');
-  assert.equal(total(b), 3);
-  assert.equal(loadState(b.storage).entries.length, 1);
+  assert.equal(total(b), 4);
+  assert.equal(loadState(b.storage).rankings.length, 1);
   assert.deepEqual(loadSyncMeta(b.storage), { rev: 2, dirty: false });
   await a.sync.refresh();
   await b.sync.refresh();
-  assert.equal(total(a), 3);
-  assert.equal(total(b), 3);
+  assert.equal(total(a), 4);
+  assert.equal(total(b), 4);
 
-  await b.commit(addScore(b.state, 'Ola', 4));
+  await b.commit(rank(b.state, 'Per'));
   assert.equal(b.notice, null);
   await a.sync.refresh();
   await b.sync.refresh();
-  assert.equal(total(a), 7);
-  assert.equal(total(b), 7);
+  assert.equal(total(a), 2);
+  assert.equal(total(b), 2);
 });
 
 test('AC7: after Clear everything, a stale add on another phone is refused and shows nothing', async () => {
   const net = network();
-  const a = phone(net, { state: addScore(ola(), 'Ola', 3) });
+  const a = phone(net, { state: rank(ola()) });
   await a.sync.start();
   const b = phone(net);
   await b.sync.start();
   await a.commit(newNight(a.state, { keepLists: false }));
-  await b.commit(addScore(b.state, 'Ola', 5));
+  await b.commit(rank(b.state));
   assert.equal(b.notice, CONFLICT);
   assert.deepEqual(b.state, createEmptyState());
   assert.deepEqual(loadState(b.storage), createEmptyState());
@@ -221,7 +226,7 @@ test('AC7: after Clear everything, a stale add on another phone is refused and s
 
 test('AC16: Clear scores only reaches phone B, which keeps players and games', async () => {
   const net = network();
-  const withExpense = addExpense(addScore(build(['Ola', 'Per'], ['Darts']), 'Ola', 3), {
+  const withExpense = addExpense(rank(build(['Ola', 'Per'], ['Darts'])), {
     payerId: 'p-Ola',
     rawAmount: '50',
     what: '',
@@ -231,10 +236,10 @@ test('AC16: Clear scores only reaches phone B, which keeps players and games', a
   await a.sync.start();
   const b = phone(net);
   await b.sync.start();
-  assert.equal(b.state.entries.length, 1);
+  assert.equal(b.state.rankings.length, 1);
   await a.commit(newNight(a.state, { keepLists: true }));
   await b.sync.refresh();
-  assert.equal(b.state.entries.length, 0);
+  assert.equal(b.state.rankings.length, 0);
   assert.equal(b.state.expenses.length, 0);
   assert.equal(b.state.participants.length, 2);
   assert.equal(b.state.activities.length, 1);
@@ -246,8 +251,8 @@ test('2 quick saves send exactly 2 requests, one at a time, and are not refused'
   const a = phone(net, { state: ola() });
   await a.sync.start();
   net.calls.length = 0;
-  const first = a.commit(addScore(a.state, 'Ola', 1));
-  const second = a.commit(addScore(a.state, 'Ola', 2));
+  const first = a.commit(rank(a.state));
+  const second = a.commit(rank(a.state, 'Per'));
   await Promise.all([first, second]);
   assert.deepEqual(net.calls.map((c) => c.method), ['PUT', 'PUT']);
   assert.deepEqual(net.calls.map((c) => JSON.parse(c.body).baseRev), [1, 2]);
@@ -256,7 +261,7 @@ test('2 quick saves send exactly 2 requests, one at a time, and are not refused'
   assert.equal(a.status, 'synced');
   const b = phone(net);
   await b.sync.start();
-  assert.equal(total(b), 3);
+  assert.equal(total(b), 2); // the second ranking replaced the first
 });
 
 test('many quick saves are coalesced into the newest state', async () => {
@@ -264,24 +269,24 @@ test('many quick saves are coalesced into the newest state', async () => {
   const a = phone(net, { state: ola() });
   await a.sync.start();
   net.calls.length = 0;
-  const all = [1, 2, 3, 4, 5].map((n) => a.commit(addScore(a.state, 'Ola', n)));
+  const all = [1, 2, 3, 4, 5].map((n) => a.commit(rank(a.state, n % 2 === 1 ? 'Ola' : 'Per')));
   await Promise.all(all);
   assert.ok(net.calls.length <= 2);
   assert.equal(net.maxInFlight, 1);
   const b = phone(net);
   await b.sync.start();
-  assert.equal(total(b), 15);
+  assert.equal(total(b), 4); // the last of the 5 rankings has Ola first
 });
 
 test('a Refresh while a save is in flight waits, and never runs 2 requests at once', async () => {
   const net = network();
   const a = phone(net, { state: ola() });
   await a.sync.start();
-  const saving = a.commit(addScore(a.state, 'Ola', 3));
+  const saving = a.commit(rank(a.state));
   const refreshing = a.sync.refresh();
   await Promise.all([saving, refreshing]);
   assert.equal(net.maxInFlight, 1);
-  assert.equal(total(a), 3);
+  assert.equal(total(a), 4);
   assert.equal(a.status, 'synced');
   assert.equal(a.notice, null);
 });
@@ -291,12 +296,12 @@ test('a change made while a load is in flight is saved and is not overwritten by
   const a = phone(net, { state: ola() });
   await a.sync.start();
   const loading = a.sync.refresh();
-  const saving = a.commit(addScore(a.state, 'Ola', 3));
+  const saving = a.commit(rank(a.state));
   await Promise.all([loading, saving]);
-  assert.equal(total(a), 3);
+  assert.equal(total(a), 4);
   const b = phone(net);
   await b.sync.start();
-  assert.equal(total(b), 3);
+  assert.equal(total(b), 4);
 });
 
 test('PUT sends content-type application/json and the base revision', async () => {
@@ -319,9 +324,9 @@ test('AC8 and AC9: with no network the score stays, the status is unsaved, and R
   await b.sync.start();
 
   net.online = false;
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   assert.equal(a.status, 'unsaved');
-  assert.equal(total(a), 3);
+  assert.equal(total(a), 4);
   assert.deepEqual(loadSyncMeta(a.storage), { rev: 1, dirty: true });
 
   net.online = true;
@@ -332,7 +337,7 @@ test('AC8 and AC9: with no network the score stays, the status is unsaved, and R
   assert.equal(a.status, 'synced');
   assert.deepEqual(loadSyncMeta(a.storage), { rev: 2, dirty: false });
   await b.sync.refresh();
-  assert.equal(total(b), 3);
+  assert.equal(total(b), 4);
 });
 
 test('a failed save is not retried by itself', async () => {
@@ -341,7 +346,7 @@ test('a failed save is not retried by itself', async () => {
   await a.sync.start();
   net.online = false;
   net.calls.length = 0;
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   assert.equal(net.calls.length, 1);
 });
 
@@ -350,9 +355,9 @@ test('a server error on save gives unsaved', async () => {
   const a = phone(net, { state: ola() });
   await a.sync.start();
   net.store = { read: async () => ({ rev: 0, stateText: null }), write: async () => Promise.reject(new Error('down')) };
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   assert.equal(a.status, 'unsaved');
-  assert.equal(total(a), 3);
+  assert.equal(total(a), 4);
 });
 
 test('Retry when someone else saved meanwhile is refused with the conflict notice', async () => {
@@ -362,12 +367,12 @@ test('Retry when someone else saved meanwhile is refused with the conflict notic
   const b = phone(net);
   await b.sync.start();
   net.online = false;
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   net.online = true;
-  await b.commit(addScore(b.state, 'Ola', 4));
+  await b.commit(rank(b.state, 'Per'));
   await a.sync.retry();
   assert.equal(a.notice, CONFLICT);
-  assert.equal(total(a), 4);
+  assert.equal(total(a), 2);
 });
 
 test('AC10: after a reload with no network the unsaved score and the offline status stay', async () => {
@@ -375,12 +380,12 @@ test('AC10: after a reload with no network the unsaved score and the offline sta
   const a = phone(net, { state: ola() });
   await a.sync.start();
   net.online = false;
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
 
   const reloaded = phone(net, { state: loadState(a.storage), storage: a.storage });
   await reloaded.sync.start();
   assert.equal(reloaded.status, 'offline');
-  assert.equal(total(reloaded), 3);
+  assert.equal(total(reloaded), 4);
   assert.deepEqual(loadSyncMeta(a.storage), { rev: 1, dirty: true });
   assert.equal(reloaded.changes.every((c) => !c.state), true);
 });
@@ -390,7 +395,7 @@ test('after a reload with the network back and nobody else saved, the unsaved ch
   const a = phone(net, { state: ola() });
   await a.sync.start();
   net.online = false;
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   net.online = true;
   const reloaded = phone(net, { state: loadState(a.storage), storage: a.storage });
   await reloaded.sync.start();
@@ -406,25 +411,25 @@ test('after a reload where someone else saved, the shared data wins and the conf
   const b = phone(net);
   await b.sync.start();
   net.online = false;
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   net.online = true;
-  await b.commit(addScore(b.state, 'Ola', 4));
+  await b.commit(rank(b.state, 'Per'));
   const reloaded = phone(net, { state: loadState(a.storage), storage: a.storage });
   await reloaded.sync.start();
   assert.equal(reloaded.notice, CONFLICT);
-  assert.equal(total(reloaded), 4);
+  assert.equal(total(reloaded), 2);
   assert.deepEqual(loadSyncMeta(a.storage), { rev: 2, dirty: false });
 });
 
 test('AC11: opening with no network shows the cached data and the offline status', async () => {
   const net = network();
-  const a = phone(net, { state: addScore(ola(), 'Ola', 3) });
+  const a = phone(net, { state: rank(ola()) });
   await a.sync.start();
   net.online = false;
   const reopened = phone(net, { state: loadState(a.storage), storage: a.storage });
   await reopened.sync.start();
   assert.equal(reopened.status, 'offline');
-  assert.equal(total(reopened), 3);
+  assert.equal(total(reopened), 4);
   net.online = true;
   await reopened.sync.refresh();
   assert.equal(reopened.status, 'synced');
@@ -437,14 +442,14 @@ test('a server error on load gives the offline status', async () => {
   await a.sync.start();
   assert.equal(a.status, 'offline');
   assert.equal(a.sync.mode, 'unknown');
-  assert.equal(a.state.participants.length, 1);
+  assert.equal(a.state.participants.length, 2);
 });
 
 // First connect
 
 test('AC12: an empty shared data set takes the local data of the first phone, and phone B sees it', async () => {
   const net = network();
-  const local = addScore(ola(), 'Ola', 3);
+  const local = rank(ola());
   const a = phone(net, { state: local });
   await a.sync.start();
   assert.equal(a.status, 'synced');
@@ -469,25 +474,34 @@ test('AC13: shared data replaces the local data of a phone that has other data',
   assert.deepEqual(c.state.participants.map((p) => p.name), ['Per']);
 });
 
-test('AC14: version 1 local data is uploaded unchanged and gets no expenses', async () => {
+test('AC28: version 1 and 2 local data is uploaded as version 3, keeps players and games and drops the hand-entered scores', async () => {
   const net = network();
-  const v1 = {
-    version: 1,
+  const old = (version) => ({
+    version,
     participants: [{ id: 'p-Ola', name: 'Ola' }],
     activities: [{ id: 'a-Darts', name: 'Darts' }],
     entries: [{ id: 'e1', participantId: 'p-Ola', activityId: 'a-Darts', points: 3, createdAt: 1 }],
-  };
-  const storage = unlocked({ [STORAGE_KEY]: JSON.stringify(v1) });
+    ...(version === 2 ? { expenses: [] } : {}),
+  });
+  for (const version of [1, 2]) {
+    const storage = unlocked({ [STORAGE_KEY]: JSON.stringify(old(version)) });
+    const a = phone(network(), { state: loadState(storage), storage });
+    await a.sync.start();
+    assert.equal(a.status, 'synced');
+    assert.equal(total(a), 0);
+    assert.deepEqual(a.state.expenses, []);
+    assert.deepEqual(a.state.rankings, []);
+    assert.equal('entries' in a.state, false);
+  }
+  const storage = unlocked({ [STORAGE_KEY]: JSON.stringify(old(2)) });
   const a = phone(net, { state: loadState(storage), storage });
   await a.sync.start();
-  assert.equal(a.status, 'synced');
-  assert.equal(total(a), 3);
-  assert.deepEqual(a.state.expenses, []);
   const b = phone(net);
   await b.sync.start();
-  assert.equal(total(b), 3);
-  assert.deepEqual(b.state.expenses, []);
-  assert.equal(b.state.version, 2);
+  assert.deepEqual(b.state.participants.map((p) => p.name), ['Ola']);
+  assert.deepEqual(b.state.activities.map((g) => g.name), ['Darts']);
+  assert.equal(total(b), 0);
+  assert.equal(b.state.version, 3);
 });
 
 test('an empty phone and an empty shared data set stay in sync with no upload', async () => {
@@ -555,16 +569,16 @@ test('expired and empty shared data: a save with the old rev is uploaded again, 
   const net = network();
   const a = phone(net, { state: ola() });
   await a.sync.start();
-  await a.commit(addScore(a.state, 'Ola', 3)); // rev 2
+  await a.commit(rank(a.state)); // rev 2
   net.store = memoryStore(); // the data expired
-  await a.commit(addScore(a.state, 'Ola', 4));
+  await a.commit(rank(a.state, 'Per'));
   assert.equal(a.status, 'synced');
   assert.equal(a.notice, null);
-  assert.equal(total(a), 7);
+  assert.equal(total(a), 2);
   assert.deepEqual(loadSyncMeta(a.storage), { rev: 1, dirty: false });
   const b = phone(net);
   await b.sync.start();
-  assert.equal(total(b), 7);
+  assert.equal(total(b), 2);
 });
 
 // Local-only mode
@@ -579,11 +593,11 @@ test('404 gives local mode, and there are no more requests after the first', asy
   await a.sync.start();
   assert.equal(a.status, 'local');
   assert.equal(a.sync.mode, 'local');
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   await a.sync.refresh();
   await a.sync.retry();
   assert.deepEqual(calls, ['GET']);
-  assert.equal(total(a), 3);
+  assert.equal(total(a), 4);
   assert.equal(loadSyncMeta(a.storage), null);
 });
 
@@ -610,11 +624,11 @@ test('without any storage object the sync still works for this session', async (
   const a = phone(net, { state: ola(), storage: null });
   await a.sync.start();
   assert.equal(await a.sync.unlock(CODE), 'ok'); // the code is kept in memory only
-  await a.commit(addScore(a.state, 'Ola', 3));
+  await a.commit(rank(a.state));
   assert.equal(a.status, 'synced');
   const b = phone(net);
   await b.sync.start();
-  assert.equal(total(b), 3);
+  assert.equal(total(b), 4);
 });
 
 // The HTTP client
@@ -623,7 +637,7 @@ test('getShared maps responses', async () => {
   const reply = (status, body, type = 'application/json') => async () =>
     new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': type } });
   assert.deepEqual(await getShared(reply(200, { rev: 0, state: null }), 'u'), { kind: 'ok', rev: 0, state: createEmptyState() });
-  assert.equal((await getShared(reply(200, { rev: 2, state: ola() }), 'u')).state.participants.length, 1);
+  assert.equal((await getShared(reply(200, { rev: 2, state: ola() }), 'u')).state.participants.length, 2);
   assert.deepEqual(await getShared(reply(404, 'x', 'text/plain'), 'u'), { kind: 'missing' });
   assert.deepEqual(await getShared(reply(405, 'x', 'text/plain'), 'u'), { kind: 'missing' });
   assert.deepEqual(await getShared(reply(200, 'not json', 'text/html'), 'u'), { kind: 'missing' });
@@ -697,7 +711,7 @@ test('AC10 and AC11: the code with spaces around it unlocks, shows the shared da
   assert.equal(await a.sync.unlock(`  ${CODE} `), 'ok');
   assert.equal(a.status, 'synced');
   assert.equal(a.sync.lock, null);
-  assert.deepEqual(names(a), ['Ola']);
+  assert.deepEqual(names(a), ['Ola', 'Per']);
   assert.equal(loadCode(a.storage), CODE);
   // Later: the page reloads and asks for no code.
   const reopened = phone(net, { state: loadState(a.storage), storage: a.storage });
@@ -705,7 +719,7 @@ test('AC10 and AC11: the code with spaces around it unlocks, shows the shared da
   await reopened.sync.start();
   assert.equal(reopened.status, 'synced');
   assert.equal(reopened.sync.lock, null);
-  assert.deepEqual(names(reopened), ['Ola']);
+  assert.deepEqual(names(reopened), ['Ola', 'Per']);
 });
 
 test('the code goes in a request header for GET and PUT, never in the URL', async () => {
@@ -751,12 +765,12 @@ test('a code with a space inside or a character outside ASCII is wrong without a
 
 test('AC13: empty shared data takes the cached data of a phone from the 007 version, and phone B sees it', async () => {
   const net = network();
-  const local = addScore(ola(), 'Ola', 3);
+  const local = rank(ola());
   const a = noCode(net, { state: local });
   await a.sync.start();
   assert.equal(await a.sync.unlock(CODE), 'ok');
   assert.equal(a.status, 'synced');
-  assert.equal(total(a), 3);
+  assert.equal(total(a), 4);
   const b = noCode(net);
   await b.sync.start();
   await b.sync.unlock(CODE);
@@ -805,7 +819,7 @@ test('a phone that has its code and sits on a blocked network is not locked and 
   assert.equal(a.status, 'offline');
   assert.equal(a.sync.lock, null);
   assert.equal(loadCode(a.storage), CODE);
-  await a.commit(addScore(a.state, 'Ola', 1));
+  await a.commit(rank(a.state));
   assert.equal(a.status, 'unsaved');
   assert.equal(a.sync.lock, null);
 });
@@ -856,29 +870,29 @@ test('AC17: the new code unlocks the phone and shows the same data as the server
 test('AC16 (owner answer): a change made after the code changed is refused, kept, and saved after the new code', async () => {
   const { net, a } = await twoPhones();
   net.passcode = '654321';
-  await a.commit(addScore(a.state, 'Ola', 5));
+  await a.commit(rank(a.state));
   assert.deepEqual(lastChange(a), { status: 'locked', lock: 'changed' });
   assert.equal(loadCode(a.storage), null);
   assert.equal(loadSyncMeta(a.storage).dirty, true);
-  assert.equal((JSON.parse((await net.store.read()).stateText)).entries.length, 0); // not saved
+  assert.equal((JSON.parse((await net.store.read()).stateText)).rankings.length, 0); // not saved
   assert.equal(await a.sync.unlock('654321'), 'ok');
   assert.equal(a.status, 'synced');
   assert.equal(a.notice, null);
-  assert.equal(total(a), 5);
-  assert.equal(JSON.parse((await net.store.read()).stateText).entries.length, 1); // saved after the code
+  assert.equal(total(a), 4);
+  assert.equal(JSON.parse((await net.store.read()).stateText).rankings.length, 1); // saved after the code
   assert.deepEqual(loadSyncMeta(a.storage), { rev: 2, dirty: false });
 });
 
 test('a change kept across a code change meets the normal conflict when someone else saved first', async () => {
   const { net, a, b } = await twoPhones();
   net.passcode = '654321';
-  await a.commit(addScore(a.state, 'Ola', 5));
+  await a.commit(rank(a.state));
   await b.sync.refresh();
   await b.sync.unlock('654321');
-  await b.commit(addScore(b.state, 'Ola', 7)); // saves first
+  await b.commit(rank(b.state, 'Per')); // saves first
   assert.equal(await a.sync.unlock('654321'), 'ok');
   assert.equal(a.notice, CONFLICT);
-  assert.equal(total(a), 7); // the newest shared data, without the kept change
+  assert.equal(total(a), 2); // the newest shared data, without the kept change
   assert.deepEqual(loadSyncMeta(a.storage), { rev: 2, dirty: false });
 });
 
@@ -888,7 +902,7 @@ test('no save, load or retry is sent while locked; the change waits as unsaved',
   await a.sync.refresh();
   const before = net.calls.length;
   await a.sync.refresh();
-  await a.commit(addScore(a.state, 'Ola', 2));
+  await a.commit(rank(a.state, 'Per'));
   await a.sync.retry();
   assert.equal(net.calls.length, before);
   assert.equal(loadSyncMeta(a.storage).dirty, true);
@@ -902,7 +916,7 @@ test('AC18: an offline phone with a stored code shows its data, and Refresh then
   await reopened.sync.start();
   assert.equal(reopened.status, 'offline');
   assert.equal(reopened.sync.lock, null);
-  assert.deepEqual(names(reopened), ['Ola']);
+  assert.deepEqual(names(reopened), ['Ola', 'Per']);
   net.online = true;
   await reopened.sync.refresh();
   assert.deepEqual(lastChange(reopened), { status: 'locked', lock: 'changed' });
@@ -955,7 +969,7 @@ test('AC22: 401, 429 and not-set-up never switch to local-only; 404 and 405 do, 
 
 test('a stored code that a save gets 401 for locks the phone and keeps the change', async () => {
   const a = phone(network(), { state: ola(), fetchFn: async () => Response.json({ error: 'unauthorized' }, { status: 401 }) });
-  await a.commit(addScore(a.state, 'Ola', 1));
+  await a.commit(rank(a.state));
   assert.deepEqual(lastChange(a), { status: 'locked', lock: 'changed' });
   assert.equal(loadSyncMeta(a.storage).dirty, true);
 });

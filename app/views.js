@@ -1,17 +1,15 @@
 // Builds the screens from the state. DOM only; all rules live in the pure modules.
 
 import { h } from './dom.js';
-import { DELETE_GAME, DELETE_PLAYER, nameError } from './copy.js';
+import { DELETE_GAME, DELETE_PLAYER, nameError, RANKING, SETUP } from './copy.js';
 import { computeSettlement, expenseTitle, formatAmount, paidTotals } from './expenses.js';
-import { plural, relativeTime } from './format.js';
-import {
-  computeLeaderboard,
-  entriesForActivity,
-  participantActivityTotal,
-  participantTotal,
-} from './leaderboard.js';
+import { plural } from './format.js';
+import { computeLeaderboard, gameResult, participantTotal, rankingForActivity } from './leaderboard.js';
 import { canRecordPoints, MAX_NAME_LENGTH } from './model.js';
+import { attachRankDrag } from './drag.js';
+import { canSaveDraft, draftPlayers, MIN_RANKED, scorePlayers } from './ranking.js';
 import { attachSwipeRows } from './swipe.js';
+import { WIZARD_STEPS, wizardBlocker } from './setup.js';
 
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
 
@@ -66,12 +64,22 @@ function missingNotice(state) {
   const needs = [];
   if (state.participants.length === 0) needs.push('a player');
   if (state.activities.length === 0) needs.push('a game');
-  return h('p', { class: 'notice', role: 'status' }, `Add ${needs.join(' and ')} before you can record scores.`);
+  return h('p', { class: 'notice', role: 'status' }, `Add ${needs.join(' and ')} before you can rank games.`);
 }
 
 export function topListView({ state, actions }) {
   const rows = computeLeaderboard(state);
-  const title = h('h1', { class: 'page-title' }, 'Top list');
+  const title = h(
+    'div',
+    { class: 'topbar' },
+    h('h1', { class: 'page-title' }, 'Top list'),
+    h(
+      'button',
+      { type: 'button', class: 'btn text edit-toggle', 'data-focus': 'add-menu', onclick: actions.openAddMenu },
+      h('span', { 'aria-hidden': 'true' }, '+ '),
+      SETUP.addButton,
+    ),
+  );
   const notice = !canRecordPoints(state) && missingNotice(state);
   if (rows.length === 0) {
     return h(
@@ -87,11 +95,11 @@ export function topListView({ state, actions }) {
   }
   const hint =
     !notice &&
-    state.entries.length === 0 &&
+    state.rankings.length === 0 &&
     h(
       'p',
       { class: 'hint' },
-      'No scores yet. Open Games to add points. ',
+      `${RANKING.topHint} `,
       h('button', { type: 'button', class: 'link', onclick: () => actions.goTab('games') }, 'Go to Games'),
     );
   return h(
@@ -119,6 +127,72 @@ export function topListView({ state, actions }) {
   );
 }
 
+// The setup wizard (011): step 1 players, step 2 games. Every add is saved at once, like on the tabs.
+export function wizardView({ state, ui, actions }) {
+  const step = ui.wizard.step;
+  const players = step === 1;
+  const kind = players ? 'player' : 'game';
+  const items = players ? state.participants : state.activities;
+  const blocker = wizardBlocker(step, state);
+  const blocked = blocker !== null;
+  const needId = 'wizard-need';
+  const next = h(
+    'button',
+    {
+      type: 'button',
+      class: `btn primary big${blocked ? ' is-disabled' : ''}`,
+      'aria-disabled': blocked ? 'true' : false,
+      'aria-describedby': blocked ? needId : false,
+      onclick: actions.wizardNext,
+    },
+    players ? SETUP.next : SETUP.start,
+  );
+  return h(
+    'section',
+    { class: 'wizard' },
+    h(
+      'div',
+      { class: 'topbar' },
+      h('p', { class: 'muted step-text' }, SETUP.step(step, WIZARD_STEPS)),
+      h('button', { type: 'button', class: 'btn text', onclick: actions.skipSetup }, SETUP.skip),
+    ),
+    h(
+      'div',
+      { class: 'progress', 'aria-hidden': 'true' },
+      Array.from({ length: WIZARD_STEPS }, (_, i) => h('span', { class: i < step ? 'on' : '' })),
+    ),
+    h(
+      'h1',
+      { class: 'page-title', tabindex: '-1', 'data-focus': 'wizard-heading' },
+      players ? SETUP.playersTitle : SETUP.gamesTitle,
+    ),
+    h('p', { class: 'hint' }, players ? SETUP.playersHint : SETUP.gamesHint),
+    addForm({
+      kind,
+      label: players ? 'Player name' : 'Game name',
+      placeholder: players ? 'Player name' : 'Game name, e.g. Darts',
+      button: players ? 'Add player' : 'Add game',
+      ui,
+      onSubmit: players ? actions.addPlayer : actions.addGame,
+    }),
+    items.length > 0 && [
+      h('p', { class: 'muted', id: 'wizard-added' }, SETUP.added(items.length)),
+      h(
+        'ul',
+        { class: 'name-chips', 'aria-labelledby': 'wizard-added' },
+        items.map((item) => h('li', { class: `name-chip${ui.highlight === item.id ? ' new' : ''}` }, item.name)),
+      ),
+    ],
+    blocked && h('p', { class: 'muted wizard-need', id: needId }, blocker === 'players' ? SETUP.playersNeed : SETUP.gamesNeed),
+    h(
+      'div',
+      { class: 'wizard-footer' },
+      !players && h('button', { type: 'button', class: 'btn secondary', onclick: actions.wizardBack }, SETUP.back),
+      next,
+    ),
+  );
+}
+
 export function gamesView({ state, ui, actions }) {
   const games = [...state.activities].reverse();
   // The open row can be gone after a refresh from another phone.
@@ -130,11 +204,11 @@ export function gamesView({ state, ui, actions }) {
       ui,
       editing,
       games.map((game) => {
-        const count = entriesForActivity(state, game.id).length;
+        const ranked = rankingForActivity(state, game.id) !== null;
         const cls = `row swipe-front${ui.highlight === game.id ? ' new' : ''}`;
         const parts = [
           h('span', { class: 'name' }, game.name),
-          h('span', { class: 'muted' }, count === 0 ? 'No scores' : plural(count, 'score')),
+          h('span', { class: 'muted' }, ranked ? RANKING.ranked : RANKING.notRanked),
           h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'),
         ];
         // In edit mode a row tap does nothing, so the front is not a button then.
@@ -178,6 +252,25 @@ export function gamesView({ state, ui, actions }) {
   );
 }
 
+// One result row: place, name with the points line, total. Used by the game view.
+function resultRow(row, highlight) {
+  return h(
+    'li',
+    {
+      class: `row rank-row${row.place === 1 ? ' first' : ''}${highlight ? ' new' : ''}`,
+      'aria-label': `${RANKING.placeWord} ${row.place}, ${row.name}, ${plural(row.total, 'point')}`,
+    },
+    h('span', { class: 'rank', 'aria-hidden': 'true' }, row.place),
+    h(
+      'span',
+      { class: 'name stack', 'aria-hidden': 'true' },
+      h('span', { class: 'name-text' }, row.name),
+      h('span', { class: 'muted' }, RANKING.pointsLine(row)),
+    ),
+    h('span', { class: 'points', 'aria-hidden': 'true' }, row.total),
+  );
+}
+
 export function gameView({ state, ui, actions }) {
   const game = state.activities.find((a) => a.id === ui.gameId);
   if (!game) {
@@ -187,61 +280,49 @@ export function gameView({ state, ui, actions }) {
       emptyState('This game no longer exists', '', { label: 'Back to games', onClick: actions.closeGame }),
     );
   }
-  const names = new Map(state.participants.map((p) => [p.id, p.name]));
-  const players = [...state.participants].sort(byName);
-  const scores = entriesForActivity(state, game.id).filter((e) => names.has(e.participantId));
-  const now = Date.now();
+  const result = gameResult(state, game.id);
+  const canRank = state.participants.length >= MIN_RANKED;
 
-  const playerList =
-    players.length === 0
-      ? emptyState('Add players first', 'Scores need a player.', {
-          label: 'Go to Players',
-          onClick: () => actions.goTab('players', 'player-name'),
-        })
-      : h(
-          'ul',
-          { class: 'rows' },
-          players.map((p) => {
-            const own = scores.filter((s) => s.participantId === p.id);
-            const total = participantActivityTotal(state, p.id, game.id);
-            const scored = own.length > 0;
-            const isNew = own.some((s) => s.id === ui.highlight);
-            return h(
-              'li',
-              { class: `player-row${scored ? '' : ' unscored'}${isNew ? ' new' : ''}` },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'row row-button',
-                  'aria-label': `Add points for ${p.name}, ${scored ? total : 'no score'} in ${game.name}`,
-                  onclick: () => actions.openAddPoints(game.id, p.id),
-                },
-                h('span', { class: 'name' }, p.name),
-                scored
-                  ? h('span', { class: 'points', 'aria-hidden': 'true' }, total)
-                  : h('span', { class: 'muted', 'aria-hidden': 'true' }, 'No score'),
-              ),
-              scored &&
-                h(
-                  'div',
-                  { class: 'chips' },
-                  own.map((s) =>
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        class: `chip${ui.highlight === s.id ? ' new' : ''}`,
-                        'aria-label': `Edit score: ${p.name}, ${plural(s.points, 'point')}, ${relativeTime(s.createdAt, now)}`,
-                        onclick: () => actions.openEditScore(s.id),
-                      },
-                      String(s.points),
-                    ),
-                  ),
-                ),
-            );
-          }),
-        );
+  let body;
+  if (state.participants.length === 0) {
+    body = emptyState('Add players first', 'A ranking needs players.', {
+      label: 'Go to Players',
+      onClick: () => actions.goTab('players', 'player-name'),
+    });
+  } else if (!result) {
+    body = h(
+      'div',
+      { class: 'empty' },
+      h('h2', {}, RANKING.noRankingTitle),
+      h('p', {}, canRank ? RANKING.noRankingBody : RANKING.needTwoBody),
+      canRank &&
+        h(
+          'button',
+          { type: 'button', class: 'btn primary big', 'data-focus': 'rank-button', onclick: () => actions.openRanking(game.id, 'game') },
+          RANKING.rankButton,
+        ),
+    );
+  } else {
+    body = [
+      h(
+        'div',
+        { class: 'results-head' },
+        h('h2', { class: 'section-title' }, RANKING.resultsTitle(result.rows.length)),
+        h(
+          'button',
+          { type: 'button', class: 'btn text', 'data-focus': 'change-ranking', onclick: () => actions.openRanking(game.id, 'game') },
+          RANKING.change,
+        ),
+      ),
+      h('ol', { class: 'rows' }, result.rows.map((row) => resultRow(row, ui.highlight === game.id))),
+      result.didNotPlay.length > 0 && h('p', { class: 'muted did-not-play' }, RANKING.didNotPlay(result.didNotPlay)),
+      h(
+        'div',
+        { class: 'remove-ranking' },
+        h('button', { type: 'button', class: 'btn destructive big', onclick: () => actions.removeRanking(game.id) }, RANKING.remove),
+      ),
+    ];
+  }
 
   return h(
     'section',
@@ -249,12 +330,169 @@ export function gameView({ state, ui, actions }) {
     h(
       'div',
       { class: 'topbar' },
-      h('button', { type: 'button', class: 'btn back', onclick: actions.closeGame }, '‹ Games'),
+      h('button', { type: 'button', class: 'btn back', onclick: actions.closeGame }, '\u2039 Games'),
       h('h1', { class: 'page-title' }, game.name),
     ),
-    h('h2', { class: 'section-title' }, 'Points'),
-    players.length > 0 && h('p', { class: 'hint' }, 'Tap a player to add points. Tap a score to change it.'),
-    playerList,
+    body,
+  );
+}
+
+// The SVG icons need the SVG namespace, which h() does not make.
+function svgIcon(size, paths, { width = 2.5, fill = 'none' } = {}) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: String(size), height: String(size), 'aria-hidden': 'true', focusable: 'false' })) {
+    svg.setAttribute(k, v);
+  }
+  for (const d of paths) {
+    const path = document.createElementNS(ns, 'path');
+    const attrs = fill === 'none'
+      ? { d, fill: 'none', stroke: 'currentColor', 'stroke-width': String(width), 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
+      : { d, fill };
+    for (const [k, v] of Object.entries(attrs)) path.setAttribute(k, v);
+    svg.append(path);
+  }
+  return svg;
+}
+
+const upIcon = () => svgIcon(24, ['M6 15l6-6 6 6']);
+const downIcon = () => svgIcon(24, ['M6 9l6 6 6-6']);
+const gripIcon = () =>
+  svgIcon(24, ['M9 5.5h.01M15 5.5h.01M9 12h.01M15 12h.01M9 18.5h.01M15 18.5h.01'], { width: 3 });
+
+// The ranking screen (design 012). ui.ranking = { gameId, draft, initial, from }. Every change re-draws the screen
+// from the draft; the pure draft rules live in ranking.js.
+export function rankingView({ state, ui, actions }) {
+  const game = state.activities.find((a) => a.id === ui.ranking.gameId);
+  if (!game) {
+    return h(
+      'section',
+      {},
+      emptyState('This game no longer exists', '', { label: 'Back to games', onClick: actions.closeGame }),
+    );
+  }
+  const { draft } = ui.ranking;
+  const names = new Map(state.participants.map((p) => [p.id, p.name]));
+  const everyone = [...state.participants].sort(byName);
+  const scored = scorePlayers(draftPlayers(draft));
+  const count = draft.rows.length;
+  const canSave = canSaveDraft(draft);
+
+  const played = h(
+    'ul',
+    { class: 'rows played-list' },
+    everyone.map((p) =>
+      h(
+        'li',
+        {},
+        h(
+          'label',
+          { class: 'row played-row' },
+          h('input', {
+            type: 'checkbox',
+            class: 'played-box',
+            checked: draft.rows.some((r) => r.participantId === p.id),
+            'aria-label': RANKING.played(p.name),
+            'data-focus': `played-${p.id}`,
+            onchange: (e) => actions.setPlayed(p.id, e.target.checked),
+          }),
+          h('span', { class: 'name' }, p.name),
+        ),
+      ),
+    ),
+  );
+
+  const order =
+    count === 0
+      ? h('p', { class: 'empty-order' }, RANKING.nobodyTicked)
+      : h(
+          'ol',
+          { class: 'rank-list' },
+          draft.rows.map((row, i) => {
+            const name = names.get(row.participantId);
+            const info = scored[i];
+            const tied = i > 0 && row.tied;
+            const move = (delta, label, icon) => {
+              const blocked = i + delta < 0 || i + delta >= count;
+              return h(
+                'button',
+                {
+                  type: 'button',
+                  class: `rank-move${blocked ? ' is-disabled' : ''}`,
+                  'aria-label': label,
+                  'aria-disabled': blocked ? 'true' : false,
+                  'data-focus': `${delta < 0 ? 'up' : 'down'}-${row.participantId}`,
+                  onclick: () => actions.moveRow(row.participantId, delta),
+                },
+                icon(),
+              );
+            };
+            return h(
+              'li',
+              { class: `rank-item${tied ? ' is-tied' : ''}${info.place === 1 ? ' is-first' : ''}`, 'data-id': row.participantId },
+              h(
+                'div',
+                { class: 'rank-main' },
+                h('span', { class: 'rank' }, h('span', { class: 'sr-only' }, `${RANKING.placeWord} `), info.place),
+                h(
+                  'span',
+                  { class: 'name stack' },
+                  h('span', { class: 'name-text' }, name),
+                  h('span', { class: 'muted' }, RANKING.pointsLine(info)),
+                ),
+                h('span', { class: 'points' }, info.total),
+                move(-1, RANKING.moveUp(name), upIcon),
+                move(1, RANKING.moveDown(name), downIcon),
+                h('span', { class: 'rank-handle', 'aria-hidden': 'true' }, gripIcon()),
+              ),
+              i > 0 &&
+                h(
+                  'label',
+                  { class: 'rank-tie' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: tied,
+                    'aria-label': RANKING.samePlaceAs(names.get(draft.rows[i - 1].participantId)),
+                    'data-focus': `tie-${row.participantId}`,
+                    onchange: (e) => actions.setTied(row.participantId, e.target.checked),
+                  }),
+                  h('span', {}, RANKING.sameAbove),
+                ),
+            );
+          }),
+        );
+  if (count > 0) attachRankDrag(order, { onDrop: (id, toIndex) => actions.dropRow(id, toIndex) });
+
+  return h(
+    'section',
+    { class: 'ranking' },
+    h(
+      'div',
+      { class: 'topbar' },
+      h('button', { type: 'button', class: 'btn back', 'data-focus': 'ranking-cancel', onclick: actions.cancelRanking }, RANKING.cancel),
+      h('h1', { class: 'page-title', tabindex: '-1', 'data-focus': 'ranking-heading' }, RANKING.screenTitle(game.name)),
+    ),
+    h('p', { class: 'hint' }, RANKING.hint),
+    h('h2', { class: 'section-title' }, RANKING.whoPlayed(count, everyone.length)),
+    played,
+    h('h2', { class: 'section-title' }, RANKING.order),
+    order,
+    h(
+      'div',
+      { class: 'sheet-actions rank-actions' },
+      !canSave && h('p', { class: 'muted', id: 'rank-need' }, count === 0 ? RANKING.nobodyTicked : RANKING.needTwo),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn primary big',
+          disabled: !canSave,
+          'aria-describedby': canSave ? false : 'rank-need',
+          onclick: actions.saveRanking,
+        },
+        RANKING.save,
+      ),
+    ),
   );
 }
 
@@ -314,7 +552,7 @@ function swipeList(ui, editing, items) {
 
 export function playersView({ state, ui, actions }) {
   const players = [...state.participants].sort(byName);
-  const canClear = state.participants.length + state.activities.length + state.entries.length + state.expenses.length > 0;
+  const canClear = state.participants.length + state.activities.length + state.rankings.length + state.expenses.length > 0;
   // The open row can be gone after a refresh from another phone.
   if (ui.swipeOpen && !players.some((p) => p.id === ui.swipeOpen)) ui.swipeOpen = null;
   const editing = players.length > 0 && ui.editPlayers === true;

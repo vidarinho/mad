@@ -17,7 +17,7 @@ function fakeStorage(initial = {}) {
   };
 }
 
-const valid = () => build(['Ola'], ['Darts'], [['Ola', 'Darts', 3]]);
+const valid = () => build(['Ola', 'Per'], ['Darts'], [['Darts', ['Ola', 'Per']]]);
 
 test('save then load returns an equal state', () => {
   const storage = fakeStorage();
@@ -36,42 +36,78 @@ test('invalid JSON gives an empty state', () => {
 });
 
 test('unknown version gives an empty state', () => {
-  for (const version of [0, 3, '2', undefined]) {
+  for (const version of [0, 4, '3', '2', undefined]) {
     const text = JSON.stringify({ ...valid(), version });
     assert.deepEqual(loadState(fakeStorage({ [STORAGE_KEY]: text })), createEmptyState(), String(version));
   }
 });
 
-test('data saved by version 1 (no expenses) loads unchanged with 0 expenses', () => {
-  const v1 = {
-    version: 1,
-    participants: [
-      { id: 'p1', name: 'Ola' },
-      { id: 'p2', name: 'Per' },
-    ],
-    activities: [{ id: 'a1', name: 'Darts' }],
-    entries: [
-      { id: 'e1', participantId: 'p1', activityId: 'a1', points: 12, createdAt: 1000 },
-      { id: 'e2', participantId: 'p2', activityId: 'a1', points: 7, createdAt: 1001 },
-    ],
-  };
+const oldData = () => ({
+  participants: [
+    { id: 'p1', name: 'Ola' },
+    { id: 'p2', name: 'Per' },
+  ],
+  activities: [{ id: 'a1', name: 'Darts' }],
+  entries: [
+    { id: 'e1', participantId: 'p1', activityId: 'a1', points: 12, createdAt: 1000 },
+    { id: 'e2', participantId: 'p2', activityId: 'a1', points: 7, createdAt: 1001 },
+  ],
+});
+
+test('AC28: data saved by version 1 keeps players and games, drops the hand-entered scores, and has 0 expenses', () => {
+  const v1 = { version: 1, ...oldData() };
   const state = loadState(fakeStorage({ [STORAGE_KEY]: JSON.stringify(v1) }));
   assert.equal(state.version, STATE_VERSION);
   assert.deepEqual(state.participants, v1.participants);
   assert.deepEqual(state.activities, v1.activities);
-  assert.deepEqual(state.entries, v1.entries);
+  assert.deepEqual(state.rankings, []);
   assert.deepEqual(state.expenses, []);
-  assert.deepEqual(computeLeaderboard(state).map((r) => [r.name, r.total]), [['Ola', 12], ['Per', 7]]);
+  assert.equal('entries' in state, false);
+  assert.deepEqual(computeLeaderboard(state).map((r) => [r.name, r.total]), [['Ola', 0], ['Per', 0]]);
 });
 
-test('a loaded version 1 state is saved as the current version and keeps its data', () => {
-  const v1 = { version: 1, participants: [{ id: 'p1', name: 'Ola' }], activities: [], entries: [] };
-  const storage = fakeStorage({ [STORAGE_KEY]: JSON.stringify(v1) });
+test('AC26: data saved by version 2 keeps players, games and expenses, and drops the hand-entered scores', () => {
+  const expense = { id: 'x1', payerId: 'p1', amountCents: 500, what: 'Pizza', sharerIds: ['p1', 'p2'], createdAt: 5 };
+  const v2 = { version: 2, ...oldData(), expenses: [expense] };
+  const state = loadState(fakeStorage({ [STORAGE_KEY]: JSON.stringify(v2) }));
+  assert.equal(state.version, STATE_VERSION);
+  assert.deepEqual(state.participants, v2.participants);
+  assert.deepEqual(state.activities, v2.activities);
+  assert.deepEqual(state.expenses, [expense]);
+  assert.deepEqual(state.rankings, []);
+  assert.equal('entries' in state, false);
+  assert.deepEqual(computeLeaderboard(state).map((r) => r.total), [0, 0]);
+});
+
+test('an old version with a broken expense or players is still rejected', () => {
+  const bad = [
+    { version: 2, ...oldData(), expenses: [{ id: 'x' }] },
+    { version: 2, ...oldData() },
+    { version: 1, ...oldData(), participants: 'x' },
+  ];
+  for (const value of bad) {
+    assert.deepEqual(loadState(fakeStorage({ [STORAGE_KEY]: JSON.stringify(value) })), createEmptyState());
+  }
+});
+
+test('a loaded old state is saved as the current version, with no scores', () => {
+  const v2 = { version: 2, ...oldData(), expenses: [] };
+  const storage = fakeStorage({ [STORAGE_KEY]: JSON.stringify(v2) });
   assert.equal(saveState(storage, loadState(storage)), true);
   const saved = JSON.parse(storage.data[STORAGE_KEY]);
   assert.equal(saved.version, STATE_VERSION);
-  assert.deepEqual(saved.participants, v1.participants);
-  assert.deepEqual(saved.expenses, []);
+  assert.deepEqual(saved.participants, v2.participants);
+  assert.deepEqual(saved.rankings, []);
+  assert.equal('entries' in saved, false);
+});
+
+test('rankings survive save and load', () => {
+  const storage = fakeStorage();
+  const names = ['Ola', 'Per', 'Kari'];
+  const state = build(names, ['Darts', 'Pool'], [['Darts', names, ['Per']], ['Pool', ['Kari', 'Ola']]]);
+  assert.equal(saveState(storage, state), true);
+  assert.deepEqual(loadState(storage), state);
+  assert.deepEqual(loadState(storage).rankings[0].players.map((p) => p.place), [1, 1, 3]);
 });
 
 test('expenses survive save and load', () => {
@@ -84,7 +120,8 @@ test('expenses survive save and load', () => {
 });
 
 test('wrong shape gives an empty state', () => {
-  const base = valid();
+  const base = { ...valid() };
+  const ranking = base.rankings[0];
   const goodExpense = { id: 'x1', payerId: 'p-Ola', amountCents: 500, what: '', sharerIds: ['p-Ola'], createdAt: 1 };
   const bad = [
     null,
@@ -93,10 +130,21 @@ test('wrong shape gives an empty state', () => {
     { version: 1 },
     { ...base, participants: 'x' },
     { ...base, activities: [{ id: 'a' }] },
-    { ...base, entries: [{ ...base.entries[0], points: -1 }] },
-    { ...base, entries: [{ ...base.entries[0], points: 2.5 }] },
-    { ...base, entries: [{ ...base.entries[0], points: '3' }] },
-    { ...base, entries: [{ ...base.entries[0], participantId: undefined }] },
+    { ...base, rankings: 'x' },
+    { ...base, rankings: undefined },
+    { ...base, rankings: [{ ...ranking, activityId: '' }] },
+    { ...base, rankings: [{ ...ranking, players: [ranking.players[0]] }] }, // fewer than 2 players
+    { ...base, rankings: [{ ...ranking, players: [] }] },
+    { ...base, rankings: [{ ...ranking, players: [{ participantId: 'p-Ola', place: 1 }, { participantId: 'p-Ola', place: 2 }] }] }, // same player twice
+    { ...base, rankings: [{ ...ranking, players: [{ participantId: 'p-Ola', place: 2 }, { participantId: 'p-Per', place: 2 }] }] }, // does not start at 1
+    { ...base, rankings: [{ ...ranking, players: [{ participantId: 'p-Ola', place: 1 }, { participantId: 'p-Per', place: 3 }] }] }, // gap
+    { ...base, rankings: [{ ...ranking, players: [{ participantId: 'p-Ola', place: 1 }, { participantId: 'p-Per', place: 1.5 }] }] },
+    { ...base, rankings: [{ ...ranking, players: [{ participantId: 'p-Ola', place: '1' }, { participantId: 'p-Per', place: 2 }] }] },
+    { ...base, rankings: [{ ...ranking, players: [{ participantId: '', place: 1 }, { participantId: 'p-Per', place: 2 }] }] },
+    { ...base, rankings: [{ ...ranking, didNotPlay: 'p-Kari' }] },
+    { ...base, rankings: [{ ...ranking, didNotPlay: ['p-Ola'] }] }, // played and did not play
+    { ...base, rankings: [{ ...ranking, didNotPlay: ['p-Kari', 'p-Kari'] }] },
+    { ...base, rankings: [ranking, ranking] }, // one ranking per game
     { ...base, expenses: 'x' },
     { ...base, expenses: undefined },
     { ...base, expenses: [{ ...goodExpense, amountCents: 12.5 }] },
@@ -136,9 +184,12 @@ test('setItem that throws makes saveState return false', () => {
   assert.equal(saveState(storage, valid()), false);
 });
 
-test('parseState is exported: it migrates version 1 and returns null for a wrong shape', () => {
+test('parseState is exported: it migrates version 1 and 2 and returns null for a wrong shape', () => {
   const v1 = { version: 1, participants: [{ id: 'p1', name: 'Ola' }], activities: [], entries: [] };
-  assert.deepEqual(parseState(JSON.stringify(v1)), { ...v1, version: STATE_VERSION, expenses: [] });
+  const expected = { version: STATE_VERSION, participants: v1.participants, activities: [], rankings: [], expenses: [] };
+  assert.deepEqual(parseState(JSON.stringify(v1)), expected);
+  assert.deepEqual(parseState(JSON.stringify({ ...v1, version: 2, expenses: [] })), expected);
+  assert.equal(parseState(JSON.stringify({ version: 4 })), null);
   assert.equal(parseState(JSON.stringify({ version: 3 })), null);
   assert.throws(() => parseState('{oops'));
 });

@@ -59,22 +59,23 @@
   <main id="app"></main>
 
   <div id="toast" class="toast" role="status" hidden></div>
+  <span id="wizard-live" class="sr-only" role="status"></span>
 
   <nav class="tabbar" aria-label="Main">
     <button type="button" class="tab" data-tab="top">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path class="shape" d="M7 4h10v5a5 5 0 0 1-10 0z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3M12 14v4M8 20h8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span>Top list</span>
     </button>
     <button type="button" class="tab" data-tab="games">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><rect class="shape" x="3.5" y="3.5" width="17" height="17" rx="4" fill="none" stroke="currentColor" stroke-width="2.5"/><g fill="currentColor"><circle cx="8" cy="8" r="1.4"/><circle cx="16" cy="8" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="8" cy="16" r="1.4"/><circle cx="16" cy="16" r="1.4"/></g></svg>
       <span>Games</span>
     </button>
     <button type="button" class="tab" data-tab="players">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><circle class="shape" cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2.5"/><path class="shape" d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle class="shape" cx="17" cy="9" r="2.8" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M16.5 14.2c2.9.1 4.5 2.2 4.5 5.3" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
       <span>Players</span>
     </button>
     <button type="button" class="tab" data-tab="expenses">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M9.5 8.5h5M9.5 12.5h5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path class="shape" d="M6 3h12v18l-3-2-3 2-3-2-3 2z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M9.5 8.5h5M9.5 12.5h5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
       <span>Expenses</span>
     </button>
   </nav>

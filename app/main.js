@@ -2,15 +2,28 @@
 
 import {
   addActivity,
-  addEntry,
   addParticipant,
   applyUndo,
   deleteActivity,
-  deleteEntry,
   deleteParticipant,
   newNight,
-  updateEntry,
+  removeRanking,
+  saveRanking,
 } from './model.js';
+import {
+  canSaveDraft,
+  createDraft,
+  draftPlayers,
+  draftToRanking,
+  MIN_RANKED,
+  moveRow,
+  moveRowTo,
+  reconcileDraft,
+  scorePlayers,
+  setPlayed,
+  setTied,
+} from './ranking.js';
+import { rankingForActivity } from './leaderboard.js';
 import {
   addExpense,
   applyExpenseUndo,
@@ -22,11 +35,20 @@ import {
 import { loadState, saveState } from './storage.js';
 import { createSync } from './sync.js';
 import { renderSyncBar } from './syncbar.js';
-import { deletedGameMessage, deletedPlayerMessage, SYNC } from './copy.js';
+import { deletedGameMessage, deletedPlayerMessage, RANKING, SETUP, SYNC } from './copy.js';
+import { isSetupEmpty, shouldShowWizard, WIZARD_STEPS, wizardBlocker } from './setup.js';
 import { setOpenRow } from './swipe.js';
-import { expensesView, gameView, gamesView, playersView, topListView } from './views.js';
+import { expensesView, gameView, gamesView, playersView, rankingView, topListView, wizardView } from './views.js';
 import { hideLock, initLock, showLock } from './lock.js';
-import { closeDialogs, hideToast, openExpenseSheet, openNewNightDialog, openScoreSheet, showToast } from './sheets.js';
+import {
+  closeDialogs,
+  hideToast,
+  openAddMenu,
+  openDiscardDialog,
+  openExpenseSheet,
+  openNewNightDialog,
+  showToast,
+} from './sheets.js';
 
 function getStorage() {
   try {
@@ -42,6 +64,7 @@ let state = loadState(storage);
 const ui = {
   tab: 'top',
   gameId: null,
+  ranking: null, // { gameId, draft, initial, base, from } while the ranking screen is open (design 012)
   errors: {},
   drafts: {},
   highlight: null,
@@ -50,6 +73,8 @@ const ui = {
   editPlayers: false,
   editGames: false,
   saveFailed: storage === null,
+  wizard: null, // { step: 1 | 2 } while the setup wizard shows on this phone
+  skipped: false, // "Skip setup" was used since the page was loaded
   // status null until the first reply from the server; busy and saving are UI only.
   sync: { status: null, notice: null, busy: null, saving: false, live: '' },
 };
@@ -81,12 +106,27 @@ function lockApp(reason) {
 // The code was accepted, or the app does not need one (local-only): show the app again on the same tab.
 function openApp() {
   locked = false;
+  maybeOpenWizard();
   document.body.classList.remove('locked');
   hideLock();
   render();
   const heading = app.querySelector('h1');
   heading?.setAttribute('tabindex', '-1');
   heading?.focus();
+}
+
+const announce = (text) => {
+  document.getElementById('wizard-live').textContent = text;
+};
+
+// The wizard opens when the shared data arrives (first reply, a refresh that changed it, an unlock, a
+// Clear everything), not after this phone's own edits. Once open it stays open until Start or Skip setup.
+function maybeOpenWizard() {
+  if (ui.wizard || !shouldShowWizard({ state, status: ui.sync.status, skipped: ui.skipped })) return;
+  ui.wizard = { step: 1 };
+  ui.errors = {};
+  ui.focus = 'wizard-heading';
+  announce(`${SETUP.step(1, WIZARD_STEPS)}. ${SETUP.playersTitle}`);
 }
 
 function commit(next) {
@@ -105,10 +145,36 @@ function commit(next) {
 
 let replacedByRefresh = false;
 
+// Compares rankings by content, so the key does not depend on property order.
+const rankingKey = (ranking) =>
+  JSON.stringify(ranking && [ranking.players.map((p) => [p.participantId, p.place]), ranking.didNotPlay]);
+
+// New shared data arrived while the ranking screen is open (spec 012 item 14). If this game's saved ranking is the
+// same, the draft stays (players deleted elsewhere leave it, players added elsewhere wait under "Did not play").
+// If it changed, the draft is dropped, the screen shows the new ranking and the 007 message shows.
+function reconcileRankingScreen() {
+  const open = ui.ranking;
+  if (!state.activities.some((a) => a.id === open.gameId)) {
+    ui.ranking = null; // the game view then says that the game no longer exists
+    return;
+  }
+  const saved = rankingForActivity(state, open.gameId);
+  if (rankingKey(saved) === open.base) {
+    open.draft = reconcileDraft(open.draft, state.participants);
+    return;
+  }
+  const draft = createDraft(state.participants, saved);
+  ui.ranking = { ...open, draft, initial: JSON.stringify(draft), base: rankingKey(saved) };
+  ui.sync.notice = 'conflict';
+  announce('');
+}
 function onSyncChange({ state: next, status, notice, lock }) {
   clearTimeout(savingTimer);
   savingTimer = null;
   ui.sync.saving = false;
+  const firstReply = ui.sync.status === null;
+  // Reaching the server after the first reply failed (offline) counts as the data arriving too.
+  const reached = (ui.sync.status === null || ui.sync.status === 'offline') && status !== 'offline';
   if (status === 'locked') {
     ui.sync.status = null;
     lockApp(lock);
@@ -123,9 +189,15 @@ function onSyncChange({ state: next, status, notice, lock }) {
     replacedByRefresh ||= JSON.stringify(next) !== JSON.stringify(state);
     state = next;
     ui.saveFailed = !saveState(storage, state);
+    if (ui.ranking) reconcileRankingScreen();
   }
+  if (notice === 'conflict' && ui.wizard) {
+    ui.wizard = null; // the app shows the shared data
+    announce('');
+  }
+  if (next || firstReply || reached) maybeOpenWizard();
   if (locked) openApp();
-  else if (next) render();
+  else if (next || firstReply || reached) render();
   renderSync();
 }
 
@@ -160,13 +232,24 @@ async function retry() {
 
 function render() {
   if (locked) return;
+  if (!isSetupEmpty(state)) ui.skipped = false;
+  // A phone with no data waits for the first reply before it draws anything, so a phone that joins a set-up group never flashes the wizard.
+  const waiting = ui.sync.status === null && !ui.wizard && isSetupEmpty(state);
+  document.body.classList.toggle('setup', waiting || ui.wizard !== null);
+  if (waiting) {
+    app.replaceChildren();
+    return;
+  }
   const views = {
     top: topListView,
-    games: ui.gameId ? gameView : gamesView,
+    games: ui.ranking ? rankingView : ui.gameId ? gameView : gamesView,
     players: playersView,
     expenses: expensesView,
   };
-  app.replaceChildren(views[ui.tab]({ state, ui, actions }));
+  const view = ui.wizard ? wizardView : views[ui.tab];
+  const scrollY = ui.ranking && !ui.wizard ? window.scrollY : 0; // the ranking screen is drawn again on every change
+  app.replaceChildren(view({ state, ui, actions }));
+  if (scrollY > 0) window.scrollTo(0, scrollY);
   for (const tab of tabs) {
     if (tab.dataset.tab === ui.tab) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
@@ -200,12 +283,23 @@ function addNamed(kind, add, raw) {
     ui.errors[kind] = null;
     ui.drafts[kind] = '';
     ui.highlight = result.item.id;
+    if (ui.wizard) {
+      const count = kind === 'player' ? state.participants.length : state.activities.length;
+      announce(SETUP.addedLive(result.item.name, count, kind));
+    }
   }
   ui.focus = `${kind}-name`;
   render();
 }
 
 const nameOf = (list, id) => list.find((x) => x.id === id)?.name ?? '';
+
+// Says "<name>, place <p> of <N>, <points> points" for a row of the ranking screen.
+function announceRow(id) {
+  const rows = scorePlayers(draftPlayers(ui.ranking.draft));
+  const row = rows.find((r) => r.participantId === id);
+  announce(RANKING.placeLive(nameOf(state.participants, id), row.place, rows.length, row.total));
+}
 
 function undoer(undo) {
   return () => {
@@ -227,6 +321,7 @@ const actions = {
   goTab(tab, focus = null) {
     ui.tab = tab;
     ui.gameId = null;
+    ui.ranking = null;
     ui.swipeOpen = null;
     ui.editPlayers = false;
     ui.editGames = false;
@@ -235,15 +330,153 @@ const actions = {
     window.scrollTo(0, 0);
     render();
   },
+  openAddMenu() {
+    openAddMenu({
+      onPlayer: () => actions.goTab('players', 'player-name'),
+      onGame: () => actions.goTab('games', 'game-name'),
+    });
+  },
+
+  // Step 1 -> 2, or Start. Blocked (shown as a message on the field) until the step has what it needs.
+  wizardNext() {
+    const blocker = wizardBlocker(ui.wizard.step, state);
+    if (blocker) {
+      const kind = blocker === 'players' ? 'player' : 'game';
+      ui.wizard.step = blocker === 'players' ? 1 : ui.wizard.step;
+      ui.errors = { [kind]: { code: 'need', name: '' } };
+      ui.focus = `${kind}-name`;
+      render();
+      return;
+    }
+    if (ui.wizard.step === 1) {
+      ui.wizard.step = 2;
+      ui.errors = {};
+      ui.focus = 'game-name';
+      window.scrollTo(0, 0);
+      announce(`${SETUP.step(2, WIZARD_STEPS)}. ${SETUP.gamesTitle}`);
+      render();
+      return;
+    }
+    actions.leaveWizard('games');
+  },
+  wizardBack() {
+    ui.wizard.step = 1;
+    ui.errors = {};
+    ui.focus = 'player-name';
+    window.scrollTo(0, 0);
+    announce(`${SETUP.step(1, WIZARD_STEPS)}. ${SETUP.playersTitle}`);
+    render();
+  },
+  skipSetup: () => actions.leaveWizard('top'),
+  // Start lands on Games, Skip setup on the Top list. Whatever was added stays.
+  leaveWizard(tab) {
+    ui.wizard = null;
+    announce('');
+    ui.skipped = true;
+    actions.goTab(tab);
+    const heading = app.querySelector('h1');
+    heading?.setAttribute('tabindex', '-1');
+    heading?.focus();
+  },
+
+  // A game with no ranking opens the ranking screen at once (needs 2 players); a ranked game opens its result.
   openGame(id) {
+    if (!rankingForActivity(state, id) && state.participants.length >= MIN_RANKED) {
+      actions.openRanking(id, 'list');
+      return;
+    }
     ui.gameId = id;
     window.scrollTo(0, 0);
     render();
   },
   closeGame() {
     ui.gameId = null;
+    ui.ranking = null;
     window.scrollTo(0, 0);
     render();
+  },
+
+  // from: 'list' (Cancel goes back to the Games list) or 'game' (Cancel goes back to the game view).
+  openRanking(gameId, from) {
+    const saved = rankingForActivity(state, gameId);
+    const draft = createDraft(state.participants, saved);
+    hideToast(); // Undo of an earlier save would not fit the draft any more
+    ui.gameId = gameId;
+    ui.ranking = { gameId, draft, initial: JSON.stringify(draft), base: rankingKey(saved), from };
+    ui.focus = 'ranking-heading';
+    announce('');
+    window.scrollTo(0, 0);
+    render();
+  },
+  setPlayed(id, played) {
+    ui.ranking.draft = setPlayed(ui.ranking.draft, id, played, state.participants);
+    const count = ui.ranking.draft.rows.length;
+    const name = nameOf(state.participants, id);
+    announce(played ? RANKING.addedLive(name, count) : RANKING.removedLive(name, count));
+    ui.focus = `played-${id}`;
+    render();
+  },
+  moveRow(id, delta) {
+    const { draft } = ui.ranking;
+    const from = draft.rows.findIndex((r) => r.participantId === id);
+    if (from + delta < 0 || from + delta >= draft.rows.length) {
+      announce(RANKING.edge(nameOf(state.participants, id), delta < 0));
+      return;
+    }
+    ui.ranking.draft = moveRow(draft, id, delta);
+    announceRow(id);
+    ui.focus = `${delta < 0 ? 'up' : 'down'}-${id}`;
+    render();
+  },
+  dropRow(id, toIndex) {
+    ui.ranking.draft = moveRowTo(ui.ranking.draft, id, toIndex);
+    announceRow(id);
+    ui.focus = `up-${id}`;
+    render();
+  },
+  setTied(id, tied) {
+    ui.ranking.draft = setTied(ui.ranking.draft, id, tied);
+    const name = nameOf(state.participants, id);
+    const row = scorePlayers(draftPlayers(ui.ranking.draft)).find((r) => r.participantId === id);
+    announce(tied ? RANKING.tieOn(name, row.place) : RANKING.tieOff(name, row.place));
+    ui.focus = `tie-${id}`;
+    render();
+  },
+  cancelRanking() {
+    const { draft, initial } = ui.ranking;
+    if (JSON.stringify(draft) === initial) return actions.leaveRanking();
+    openDiscardDialog({ onThrow: actions.leaveRanking });
+  },
+  leaveRanking() {
+    const { gameId, from } = ui.ranking;
+    ui.ranking = null;
+    announce('');
+    if (from === 'list') ui.gameId = null;
+    else ui.focus = rankingForActivity(state, gameId) ? 'change-ranking' : 'rank-button';
+    window.scrollTo(0, 0);
+    render();
+  },
+  saveRanking() {
+    const { gameId, draft } = ui.ranking;
+    if (!canSaveDraft(draft)) return;
+    const result = saveRanking(state, gameId, draftToRanking(draft, gameId));
+    if (!result.ok) return;
+    commit(result.state);
+    ui.ranking = null;
+    ui.highlight = gameId;
+    ui.focus = 'change-ranking';
+    announce('');
+    window.scrollTo(0, 0);
+    render();
+    showToast(RANKING.saved(nameOf(state.activities, gameId)), undoer(result.undo));
+  },
+  removeRanking(gameId) {
+    const result = removeRanking(state, gameId);
+    if (!result.ok) return;
+    commit(result.state);
+    ui.focus = 'rank-button';
+    render();
+    showToast(RANKING.removed(nameOf(state.activities, gameId)), undoer(result.undo));
   },
   addPlayer: (raw) => addNamed('player', addParticipant, raw),
   addGame: (raw) => addNamed('game', addActivity, raw),
@@ -269,7 +502,7 @@ const actions = {
     ui.focus = next ? (ui.editPlayers ? `delete-${next.id}` : null) : 'player-name';
     render();
     const { participant, undo } = result;
-    showToast(deletedPlayerMessage(participant.name, result.entryCount, result.expenseCount), () => {
+    showToast(deletedPlayerMessage(participant.name, result.rankingCount, result.expenseCount), () => {
       commit(applyUndo(state, undo));
       ui.highlight = participant.id;
       render();
@@ -297,53 +530,10 @@ const actions = {
     ui.focus = next ? (ui.editGames ? `delete-${next.id}` : null) : 'game-name';
     render();
     const { activity, undo } = result;
-    showToast(deletedGameMessage(activity.name, result.entryCount), () => {
+    showToast(deletedGameMessage(activity.name, result.ranked), () => {
       commit(applyUndo(state, undo));
       ui.highlight = activity.id;
       render();
-    });
-  },
-
-  openAddPoints(gameId, playerId) {
-    const playerName = nameOf(state.participants, playerId);
-    openScoreSheet({
-      mode: 'add',
-      playerName,
-      gameName: nameOf(state.activities, gameId),
-      onSave(text) {
-        const result = addEntry(state, { participantId: playerId, activityId: gameId, rawPoints: text });
-        if (!result.ok) return;
-        commit(result.state);
-        ui.highlight = result.entry.id;
-        render();
-        showToast(`Added ${result.entry.points} to ${playerName}.`, undoer(result.undo));
-      },
-    });
-  },
-
-  openEditScore(entryId) {
-    const entry = state.entries.find((e) => e.id === entryId);
-    if (!entry) return;
-    const playerName = nameOf(state.participants, entry.participantId);
-    openScoreSheet({
-      mode: 'edit',
-      playerName,
-      gameName: nameOf(state.activities, entry.activityId),
-      initial: entry.points,
-      onSave(text) {
-        const result = updateEntry(state, entryId, text);
-        if (!result.ok) return;
-        commit(result.state);
-        render();
-        showToast(`Changed to ${result.entry.points} for ${playerName}.`, undoer(result.undo));
-      },
-      onDelete() {
-        const result = deleteEntry(state, entryId);
-        if (!result.ok) return;
-        commit(result.state);
-        render();
-        showToast(`Deleted ${result.entry.points} for ${playerName}.`, undoer(result.undo));
-      },
     });
   },
 
@@ -404,7 +594,9 @@ const actions = {
         hideToast();
         commit(newNight(state, { keepLists }));
         ui.drafts = {};
-        actions.goTab('top');
+        ui.skipped = false;
+        maybeOpenWizard(); // only when everything was cleared
+        actions.goTab('top', ui.wizard ? 'wizard-heading' : null);
       },
     });
   },

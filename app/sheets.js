@@ -1,9 +1,8 @@
-// Bottom sheets (add and edit a score, add and edit an expense), confirm dialog and undo toast.
+// Bottom sheets (add and edit an expense), confirm dialogs and undo toast.
 
-import { expenseError, SYNC } from './copy.js';
+import { expenseError, RANKING, SETUP, SYNC } from './copy.js';
 import { h } from './dom.js';
 import { checkExpense, formatPlainAmount, MAX_WHAT_LENGTH } from './expenses.js';
-import { createPad, padAdd, padBackspace, padDigit } from './keypad.js';
 
 const sheet = () => document.getElementById('sheet');
 const confirmDialog = () => document.getElementById('confirm');
@@ -14,82 +13,6 @@ function shake(el) {
   el.classList.remove('shake');
   void el.offsetWidth;
   el.classList.add('shake');
-}
-
-// mode 'add': title "Points for X in Y", Save starts disabled.
-// mode 'edit': title "Edit score: X in Y", starts at the current value, with Delete.
-// onSave(text) and onDelete() run after the sheet has closed.
-export function openScoreSheet({ mode, playerName, gameName, initial = 0, onSave, onDelete }) {
-  const dialog = sheet();
-  if (dialog.open) return;
-  const editing = mode === 'edit';
-  let pad = createPad(initial);
-
-  // tabindex -1 lets the display take focus on open, so a physical Enter key saves instead of pressing a button.
-  const display = h('output', { class: 'display', 'aria-live': 'polite', tabindex: '-1' });
-  const save = h('button', { type: 'button', class: 'btn primary big', onclick: () => finish(onSave) }, editing ? 'Save change' : 'Save points');
-
-  function update() {
-    display.textContent = pad.text;
-    display.classList.toggle('muted', !editing && !pad.touched);
-    save.disabled = !editing && !pad.touched;
-    if (pad.rejected) shake(display);
-  }
-  function apply(next) {
-    pad = next;
-    update();
-  }
-  function finish(callback) {
-    const text = pad.text;
-    dialog.close();
-    callback?.(text);
-  }
-
-  const key = (label, name, onclick, cls = '') =>
-    h('button', { type: 'button', class: `key ${cls}`.trim(), 'aria-label': name, onclick }, label);
-
-  const pads = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => key(String(d), String(d), () => apply(padDigit(pad, String(d)))));
-  const quick = [1, 5, 10].map((n) => key(`+${n}`, `Add ${n}`, () => apply(padAdd(pad, n)), 'quick'));
-
-  dialog.replaceChildren(...[
-    h('h2', { id: 'sheet-title', class: 'sheet-title' }, editing ? `Edit score: ${playerName} in ${gameName}` : `Points for ${playerName} in ${gameName}`),
-    display,
-    h('div', { class: 'quick-row' }, quick),
-    h(
-      'div',
-      { class: 'pad' },
-      pads,
-      h('span', { 'aria-hidden': 'true' }),
-      key('0', '0', () => apply(padDigit(pad, '0'))),
-      key('⌫', 'Backspace', () => apply(padBackspace(pad))),
-    ),
-    save,
-    editing && h('button', { type: 'button', class: 'btn destructive big', onclick: () => finish(() => onDelete()) }, 'Delete score'),
-    h('button', { type: 'button', class: 'btn text', onclick: () => dialog.close() }, 'Cancel'),
-    editing && h('p', { class: 'muted note' }, 'Wrong player? Delete this score and add it to the right player.'),
-  ].filter(Boolean));
-
-  dialog.onkeydown = (e) => {
-    if (/^\d$/.test(e.key)) apply(padDigit(pad, e.key));
-    else if (e.key === 'Backspace') apply(padBackspace(pad));
-    else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON' && !save.disabled) finish(onSave);
-    else return;
-    e.preventDefault();
-  };
-  // A stray tap outside must not throw away a typed number.
-  dialog.onclick = (e) => {
-    if (e.target !== dialog) return;
-    if (pad.touched) shake(dialog);
-    else dialog.close();
-  };
-  dialog.onclose = () => {
-    dialog.replaceChildren();
-    dialog.onkeydown = dialog.onclick = dialog.onclose = null;
-  };
-
-  update();
-  dialog.showModal();
-  display.focus();
 }
 
 // mode 'add': all players ticked as sharers, nothing else filled in.
@@ -306,6 +229,39 @@ export function openExpenseSheet({ mode, players, expense, onSave, onDelete }) {
   (editing ? title : amountInput).focus();
 }
 
+// The Add menu on the Top list (011): Add player or Add game. The choice runs after the sheet has closed.
+export function openAddMenu({ onPlayer, onGame }) {
+  const dialog = sheet();
+  if (dialog.open) return;
+  const choice = (label, callback) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'row row-button',
+        onclick: () => {
+          dialog.close();
+          callback();
+        },
+      },
+      h('span', { class: 'name' }, label),
+      h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'),
+    );
+  dialog.replaceChildren(
+    h('h2', { id: 'sheet-title', class: 'sheet-title' }, SETUP.menuTitle),
+    h('div', { class: 'rows' }, choice(SETUP.menuPlayer, onPlayer), choice(SETUP.menuGame, onGame)),
+    h('button', { type: 'button', class: 'btn text', onclick: () => dialog.close() }, SETUP.menuClose),
+  );
+  dialog.onclick = (e) => {
+    if (e.target === dialog) dialog.close();
+  };
+  dialog.onclose = () => {
+    dialog.replaceChildren();
+    dialog.onclick = dialog.onclose = null;
+  };
+  dialog.showModal();
+}
+
 // shared: the clear applies to every phone, so the text says so. Local-only keeps the old words.
 export function openNewNightDialog({ shared = false, onConfirm }) {
   const dialog = confirmDialog();
@@ -339,6 +295,37 @@ export function openNewNightDialog({ shared = false, onConfirm }) {
       'Start new night',
     ),
     h('button', { type: 'button', class: 'btn secondary big', autofocus: true, onclick: () => dialog.close() }, 'Cancel'),
+  );
+  dialog.onclick = (e) => {
+    if (e.target === dialog) dialog.close();
+  };
+  dialog.onclose = () => {
+    dialog.replaceChildren();
+    dialog.onclick = dialog.onclose = null;
+  };
+  dialog.showModal();
+}
+
+// Asked when the user leaves the ranking screen with changes. Keep is the default and Escape.
+export function openDiscardDialog({ onThrow }) {
+  const dialog = confirmDialog();
+  if (dialog.open) return;
+  dialog.replaceChildren(
+    h('h2', { id: 'confirm-title', class: 'sheet-title' }, RANKING.discardTitle),
+    h('p', {}, RANKING.discardBody),
+    h('button', { type: 'button', class: 'btn primary big', autofocus: true, onclick: () => dialog.close() }, RANKING.discardKeep),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn destructive big',
+        onclick: () => {
+          dialog.close();
+          onThrow();
+        },
+      },
+      RANKING.discardThrow,
+    ),
   );
   dialog.onclick = (e) => {
     if (e.target === dialog) dialog.close();
