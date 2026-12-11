@@ -12,6 +12,7 @@ What it does:
 - **Top list**: all players ranked by total points. Ties share a rank (1, 1, 3).
 - **Fix a mistake**: tap a score in a game to change or delete it. After every add, edit or delete a toast offers **Undo** for 6 seconds.
 - **Delete a player** (Players tab): swipe a row left and tap the red **Delete**, or tap **Edit** and then **Delete** on a row. This also deletes the player's scores and every expense the player paid or shares (the whole expense). There is no confirm; the toast says what went and offers **Undo**, which brings it all back.
+- **Delete a game** (Games tab): swipe a row left and tap the red **Delete**, or tap **Edit** and then **Delete** on a row. This also deletes the scores recorded in that game; expenses are not touched. There is no confirm; the toast says what went and offers **Undo**.
 - **New night** (Players tab): clears the scores, after a confirm. You choose to keep the players and games, or clear everything. When the data is shared, it clears for everyone.
 
 ## Group code
@@ -94,7 +95,7 @@ CI (`.github/workflows/ci.yml`) runs the tests on every push and pull request, b
 app/index.html, styles.css   page and styles (dark theme, mobile first)
 app/main.js                  loads state, handles actions, saves, renders
 app/views.js, sheets.js      screens, score sheet, confirm dialog, undo toast
-app/swipe.js                 swipe-left rows on the Players tab
+app/swipe.js                 swipe-left rows on the Players and Games tabs
 app/syncbar.js               the Shared / Not saved / Offline bar (DOM only)
 app/lock.js                  the code screen (DOM only)
 app/sync.js                  load and save the shared data, conflicts, retry (no DOM)

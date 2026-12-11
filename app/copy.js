@@ -86,3 +86,15 @@ export function deletedPlayerMessage(name, scoreCount, expenseCount) {
   const last = parts.pop();
   return `Deleted ${[name, ...parts].join(', ')} and ${last}.`;
 }
+
+// Words for deleting a game. Same words as for players.
+export const DELETE_GAME = {
+  hint: 'Swipe a game left to delete, or tap Edit.',
+  edit: DELETE_PLAYER.edit,
+  done: DELETE_PLAYER.done,
+  delete: DELETE_PLAYER.delete,
+  label: (name) => `Delete ${name}`,
+};
+
+// "Deleted Darts." / "Deleted Darts and 1 score." / "Deleted Darts and 3 scores."
+export const deletedGameMessage = (name, scoreCount) => deletedPlayerMessage(name, scoreCount, 0);

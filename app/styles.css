@@ -502,6 +502,8 @@ body.locked .app-header img { max-height: 28vh; }
   font-weight: 700;
   cursor: pointer;
 }
+/* Delete a game reuses the same rows. In edit mode the row does not open the game, so the chevron goes. */
+.rows.editing .chevron { display: none; }
 .swipe-delete:active { filter: brightness(0.85); }
 .swipe-delete:focus-visible { outline-offset: -3px; }
 @media (prefers-reduced-motion: reduce) {

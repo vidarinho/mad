@@ -1,7 +1,7 @@
 // Builds the screens from the state. DOM only; all rules live in the pure modules.
 
 import { h } from './dom.js';
-import { DELETE_PLAYER, nameError } from './copy.js';
+import { DELETE_GAME, DELETE_PLAYER, nameError } from './copy.js';
 import { computeSettlement, expenseTitle, formatAmount, paidTotals } from './expenses.js';
 import { plural, relativeTime } from './format.js';
 import {
@@ -121,10 +121,49 @@ export function topListView({ state, actions }) {
 
 export function gamesView({ state, ui, actions }) {
   const games = [...state.activities].reverse();
+  // The open row can be gone after a refresh from another phone.
+  if (ui.swipeOpen && !games.some((g) => g.id === ui.swipeOpen)) ui.swipeOpen = null;
+  const editing = games.length > 0 && ui.editGames === true;
+  const list =
+    games.length > 0 &&
+    swipeList(
+      ui,
+      editing,
+      games.map((game) => {
+        const count = entriesForActivity(state, game.id).length;
+        const cls = `row swipe-front${ui.highlight === game.id ? ' new' : ''}`;
+        const parts = [
+          h('span', { class: 'name' }, game.name),
+          h('span', { class: 'muted' }, count === 0 ? 'No scores' : plural(count, 'score')),
+          h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'),
+        ];
+        // In edit mode a row tap does nothing, so the front is not a button then.
+        const front = editing
+          ? h('div', { class: cls }, ...parts)
+          : h('button', { type: 'button', class: `${cls} row-button`, onclick: () => actions.openGame(game.id) }, ...parts);
+        return swipeItem({
+          id: game.id,
+          open: ui.swipeOpen === game.id,
+          label: DELETE_GAME.label(game.name),
+          onDelete: () => actions.deleteGame(game.id),
+          front,
+        });
+      }),
+    );
   return h(
     'section',
     {},
-    h('h1', { class: 'page-title' }, 'Games'),
+    h(
+      'div',
+      { class: 'topbar' },
+      h('h1', { class: 'page-title' }, 'Games'),
+      games.length > 0 &&
+        h(
+          'button',
+          { type: 'button', class: 'btn text edit-toggle', 'data-focus': 'edit-games', onclick: actions.toggleEditGames },
+          editing ? DELETE_GAME.done : DELETE_GAME.edit,
+        ),
+    ),
     addForm({
       kind: 'game',
       label: 'Game name',
@@ -135,24 +174,7 @@ export function gamesView({ state, ui, actions }) {
     }),
     games.length === 0
       ? emptyState('No games yet', 'Add what you are playing, like Darts or Pool.')
-      : h(
-          'ul',
-          { class: 'rows' },
-          games.map((game) => {
-            const count = entriesForActivity(state, game.id).length;
-            return h(
-              'li',
-              {},
-              h(
-                'button',
-                { type: 'button', class: `row row-button${ui.highlight === game.id ? ' new' : ''}`, onclick: () => actions.openGame(game.id) },
-                h('span', { class: 'name' }, game.name),
-                h('span', { class: 'muted' }, count === 0 ? 'No scores' : plural(count, 'score')),
-                h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'),
-              ),
-            );
-          }),
-        ),
+      : [!editing && h('p', { class: 'muted hint-line' }, DELETE_GAME.hint), list],
   );
 }
 
@@ -258,6 +280,38 @@ function trashIcon() {
   return svg;
 }
 
+// One row of a swipe list: the red Delete action under a front that slides left.
+// The front is built by the caller (a plain row, or a button that opens something).
+function swipeItem({ id, open, label, onDelete, front }) {
+  return h(
+    'li',
+    { class: `swipe${open ? ' is-open' : ''}`, 'data-id': id },
+    h(
+      'div',
+      { class: 'swipe-action' },
+      h(
+        'button',
+        { type: 'button', class: 'swipe-delete', 'aria-label': label, 'data-focus': `delete-${id}`, onclick: onDelete },
+        trashIcon(),
+        h('span', {}, DELETE_PLAYER.delete),
+      ),
+    ),
+    front,
+  );
+}
+
+// The list that holds swipe rows, with the swipe listeners on it. One row is open at a time (ui.swipeOpen).
+function swipeList(ui, editing, items) {
+  const list = h('ul', { class: `rows${editing ? ' editing' : ''}` }, items);
+  attachSwipeRows(list, {
+    getOpenId: () => ui.swipeOpen,
+    setOpenId: (id) => {
+      ui.swipeOpen = id;
+    },
+  });
+  return list;
+}
+
 export function playersView({ state, ui, actions }) {
   const players = [...state.participants].sort(byName);
   const canClear = state.participants.length + state.activities.length + state.entries.length + state.expenses.length > 0;
@@ -266,46 +320,24 @@ export function playersView({ state, ui, actions }) {
   const editing = players.length > 0 && ui.editPlayers === true;
   const list =
     players.length > 0 &&
-    h(
-      'ul',
-      { class: `rows${editing ? ' editing' : ''}` },
+    swipeList(
+      ui,
+      editing,
       players.map((p) =>
-        h(
-          'li',
-          { class: `swipe${ui.swipeOpen === p.id ? ' is-open' : ''}`, 'data-id': p.id },
-          h(
-            'div',
-            { class: 'swipe-action' },
-            h(
-              'button',
-              {
-                type: 'button',
-                class: 'swipe-delete',
-                'aria-label': DELETE_PLAYER.label(p.name),
-                'data-focus': `delete-${p.id}`,
-                onclick: () => actions.deletePlayer(p.id),
-              },
-              trashIcon(),
-              h('span', {}, DELETE_PLAYER.delete),
-            ),
-          ),
-          h(
+        swipeItem({
+          id: p.id,
+          open: ui.swipeOpen === p.id,
+          label: DELETE_PLAYER.label(p.name),
+          onDelete: () => actions.deletePlayer(p.id),
+          front: h(
             'div',
             { class: `row swipe-front${ui.highlight === p.id ? ' new' : ''}` },
             h('span', { class: 'name' }, p.name),
             h('span', { class: 'muted' }, `${participantTotal(state, p.id)} pts`),
           ),
-        ),
+        }),
       ),
     );
-  if (list) {
-    attachSwipeRows(list, {
-      getOpenId: () => ui.swipeOpen,
-      setOpenId: (id) => {
-        ui.swipeOpen = id;
-      },
-    });
-  }
   return h(
     'section',
     {},

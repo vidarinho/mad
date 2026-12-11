@@ -142,6 +142,27 @@ export function deleteParticipant(state, participantId) {
   };
 }
 
+// Deletes a game and every score recorded in it. Expenses have no link to games and are not touched.
+// One `undo` value brings the game and its scores back with the same ids and order.
+export function deleteActivity(state, activityId) {
+  const index = state.activities.findIndex((a) => a.id === activityId);
+  if (index === -1) return { ok: false, error: 'no-activity' };
+  const activity = state.activities[index];
+  const entries = removedFrom(state.entries, (e) => e.activityId === activityId);
+  const goneEntries = new Set(entries.map((r) => r.item.id));
+  return {
+    ok: true,
+    state: {
+      ...state,
+      activities: state.activities.filter((a) => a.id !== activityId),
+      entries: state.entries.filter((e) => !goneEntries.has(e.id)),
+    },
+    activity,
+    entryCount: entries.length,
+    undo: { type: 'delete-activity', activity: { item: activity, index }, entries },
+  };
+}
+
 // Reverses one add, edit or delete using the `undo` value that it returned.
 export function applyUndo(state, undo) {
   switch (undo?.type) {
@@ -151,6 +172,12 @@ export function applyUndo(state, undo) {
         participants: reinsert(state.participants, [undo.participant]),
         entries: reinsert(state.entries, undo.entries),
         expenses: reinsert(state.expenses, undo.expenses),
+      };
+    case 'delete-activity':
+      return {
+        ...state,
+        activities: reinsert(state.activities, [undo.activity]),
+        entries: reinsert(state.entries, undo.entries),
       };
     case 'add':
       return { ...state, entries: state.entries.filter((e) => e.id !== undo.entryId) };

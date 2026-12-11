@@ -27,7 +27,7 @@ export function decideSwipe(dx, dy, velocity = 0, wasOpen = false) {
   return swipeOffset(wasOpen, dx) <= -OPEN_AT ? 'open' : 'close';
 }
 
-// Opens the row with this player id (or none) and closes all the others. Touches only classes, so a
+// Opens the row with this id (or none) and closes all the others. Touches only classes, so a
 // tap that is on its way is never swallowed by a re-render.
 export function setOpenRow(listEl, id) {
   for (const row of listEl.querySelectorAll('.swipe')) row.classList.toggle('is-open', row.dataset.id === id);
@@ -116,7 +116,8 @@ export function attachSwipeRows(listEl, { getOpenId, setOpenId }) {
     finish(g.row);
   });
 
-  // The click that follows a drag must not do anything. A plain tap on the front of the open row closes it.
+  // The click that follows a drag must not do anything. A plain tap on the front of the open row closes it
+  // and goes no further, so a row that opens something on tap (a game) does not open it.
   listEl.addEventListener(
     'click',
     (e) => {
@@ -131,6 +132,8 @@ export function attachSwipeRows(listEl, { getOpenId, setOpenId }) {
       if (getOpenId() === row.dataset.id) {
         setOpenId(null);
         setOpenRow(listEl, null);
+        e.stopPropagation();
+        e.preventDefault();
       }
     },
     true,

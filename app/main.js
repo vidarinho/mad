@@ -5,6 +5,7 @@ import {
   addEntry,
   addParticipant,
   applyUndo,
+  deleteActivity,
   deleteEntry,
   deleteParticipant,
   newNight,
@@ -21,7 +22,7 @@ import {
 import { loadState, saveState } from './storage.js';
 import { createSync } from './sync.js';
 import { renderSyncBar } from './syncbar.js';
-import { deletedPlayerMessage, SYNC } from './copy.js';
+import { deletedGameMessage, deletedPlayerMessage, SYNC } from './copy.js';
 import { setOpenRow } from './swipe.js';
 import { expensesView, gameView, gamesView, playersView, topListView } from './views.js';
 import { hideLock, initLock, showLock } from './lock.js';
@@ -45,8 +46,9 @@ const ui = {
   drafts: {},
   highlight: null,
   focus: null,
-  swipeOpen: null, // id of the player row that shows its Delete button
+  swipeOpen: null, // id of the player or game row that shows its Delete button (one at a time)
   editPlayers: false,
+  editGames: false,
   saveFailed: storage === null,
   // status null until the first reply from the server; busy and saving are UI only.
   sync: { status: null, notice: null, busy: null, saving: false, live: '' },
@@ -175,7 +177,7 @@ function render() {
   ui.highlight = null;
 }
 
-// A tap anywhere outside the open player row closes it. Only classes change, so the tap still does its own job.
+// A tap anywhere outside the open player or game row closes it. Only classes change, so the tap still does its own job.
 // Registered once; the id is compared on dataset so an unusual id cannot break a CSS selector.
 document.addEventListener(
   'pointerdown',
@@ -227,6 +229,7 @@ const actions = {
     ui.gameId = null;
     ui.swipeOpen = null;
     ui.editPlayers = false;
+    ui.editGames = false;
     ui.errors = {};
     ui.focus = focus;
     window.scrollTo(0, 0);
@@ -269,6 +272,34 @@ const actions = {
     showToast(deletedPlayerMessage(participant.name, result.entryCount, result.expenseCount), () => {
       commit(applyUndo(state, undo));
       ui.highlight = participant.id;
+      render();
+    });
+  },
+
+  toggleEditGames() {
+    ui.editGames = !ui.editGames;
+    ui.swipeOpen = null;
+    ui.focus = 'edit-games';
+    render();
+  },
+
+  // Deletes the game and its scores. Expenses are not linked to games. No confirm; Undo restores all of it.
+  deleteGame(gameId) {
+    const shown = [...state.activities].reverse(); // the order of the Games list
+    const at = shown.findIndex((g) => g.id === gameId);
+    const result = deleteActivity(state, gameId);
+    if (!result.ok) return;
+    commit(result.state);
+    const next = shown[at + 1] ?? shown[at - 1];
+    ui.swipeOpen = null;
+    if (!next) ui.editGames = false;
+    // Focus must not fall to the page: next row's Delete in edit mode, the name field when the list is empty.
+    ui.focus = next ? (ui.editGames ? `delete-${next.id}` : null) : 'game-name';
+    render();
+    const { activity, undo } = result;
+    showToast(deletedGameMessage(activity.name, result.entryCount), () => {
+      commit(applyUndo(state, undo));
+      ui.highlight = activity.id;
       render();
     });
   },

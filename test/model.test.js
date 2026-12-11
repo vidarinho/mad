@@ -7,6 +7,7 @@ import {
   applyUndo,
   canRecordPoints,
   createEmptyState,
+  deleteActivity,
   deleteEntry,
   deleteParticipant,
   newNight,
@@ -329,4 +330,81 @@ test('settle-up after a delete is worked out from the remaining expenses only', 
   ]);
   const restored = applyUndo(after, deleteParticipant(state, 'p-Kari').undo);
   assert.deepEqual(computeSettlement(restored), computeSettlement(state));
+});
+
+// Ola 5 in Darts and 3 in Pool, Per 6 in Pool, one expense (expenses have no game).
+function darts() {
+  let state = build(['Ola', 'Per'], ['Darts', 'Pool', 'Cards'], [
+    ['Ola', 'Darts', 5],
+    ['Ola', 'Pool', 3],
+    ['Per', 'Pool', 6],
+    ['Per', 'Darts', 2],
+  ]);
+  state = addExpense(state, { payerId: 'p-Ola', rawAmount: '100', what: 'Beer', sharerIds: ['p-Ola', 'p-Per'] }, () => 'e-Beer').state;
+  return state;
+}
+
+test('deleteActivity removes the game and only the scores of that game', () => {
+  const state = darts();
+  const r = deleteActivity(state, 'a-Darts');
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.state.activities.map((a) => a.name), ['Pool', 'Cards']);
+  assert.deepEqual(r.state.entries.map((e) => [e.participantId, e.activityId, e.points]), [
+    ['p-Ola', 'a-Pool', 3],
+    ['p-Per', 'a-Pool', 6],
+  ]);
+  assert.equal(r.entryCount, 2);
+  assert.equal(r.activity.name, 'Darts');
+  assert.equal(state.activities.length, 3, 'input state is not mutated');
+});
+
+test('deleteActivity of a game with no scores changes only the game list', () => {
+  const state = darts();
+  const r = deleteActivity(state, 'a-Cards');
+  assert.deepEqual(r.state, { ...state, activities: state.activities.slice(0, 2) });
+  assert.equal(r.entryCount, 0);
+});
+
+test('deleteActivity recalculates the top list', () => {
+  const state = build(['Ola', 'Per'], ['Darts', 'Pool'], [['Ola', 'Darts', 5], ['Ola', 'Pool', 3], ['Per', 'Pool', 6]]);
+  assert.deepEqual(computeLeaderboard(state).map((x) => [x.name, x.total, x.rank]), [['Ola', 8, 1], ['Per', 6, 2]]);
+  const r = deleteActivity(state, 'a-Darts');
+  assert.deepEqual(computeLeaderboard(r.state).map((x) => [x.name, x.total, x.rank]), [['Per', 6, 1], ['Ola', 3, 2]]);
+  assert.deepEqual(computeLeaderboard(applyUndo(r.state, r.undo)).map((x) => [x.name, x.total, x.rank]), [['Ola', 8, 1], ['Per', 6, 2]]);
+});
+
+test('deleteActivity leaves expenses, paid totals and settle-up as they were', () => {
+  const state = darts();
+  const r = deleteActivity(state, 'a-Darts');
+  assert.deepEqual(r.state.expenses, state.expenses);
+  assert.deepEqual(paidTotals(r.state), paidTotals(state));
+  assert.deepEqual(computeSettlement(r.state), computeSettlement(state));
+});
+
+test('deleteActivity of an unknown id does nothing', () => {
+  assert.deepEqual(deleteActivity(darts(), 'nope'), { ok: false, error: 'no-activity' });
+});
+
+test('undo of deleteActivity restores the game and its scores with the same ids and order', () => {
+  const state = darts();
+  for (const id of ['a-Darts', 'a-Pool', 'a-Cards']) {
+    const r = deleteActivity(state, id);
+    assert.deepEqual(applyUndo(r.state, r.undo), state, id);
+  }
+});
+
+test('undo of deleteActivity twice does not duplicate anything', () => {
+  const state = darts();
+  const r = deleteActivity(state, 'a-Darts');
+  const once = applyUndo(r.state, r.undo);
+  assert.deepEqual(applyUndo(once, r.undo), state);
+});
+
+test('undo of deleteActivity still works after other changes', () => {
+  const state = darts();
+  const r = deleteActivity(state, 'a-Pool');
+  const later = addActivity(r.state, 'Chess', () => 'a-Chess').state;
+  const restored = applyUndo(later, r.undo);
+  assert.deepEqual(restored.activities.map((a) => a.name), ['Darts', 'Pool', 'Cards', 'Chess']);
+  assert.equal(restored.entries.length, state.entries.length);
 });
