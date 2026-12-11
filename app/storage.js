@@ -127,6 +127,15 @@ export function saveCode(storage, code) {
   }
 }
 
+// Forgets the sync record (after the phone left admin: its data is a public copy and has nothing to save).
+export function clearSyncMeta(storage) {
+  try {
+    storage.removeItem(SYNC_KEY);
+  } catch {
+    // Nothing to remove, or storage is blocked.
+  }
+}
+
 export function clearCode(storage) {
   try {
     storage.removeItem(CODE_KEY);

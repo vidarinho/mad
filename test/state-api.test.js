@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { CODE_HEADER, clientIp, handleState, MAX_BODY_BYTES, MAX_WRONG_CODES } from '../lib/state-api.js';
 import { memoryLimiter, memoryStore } from '../lib/memory-store.js';
 import { createEmptyState, STATE_VERSION } from '../app/model.js';
+import { addExpense } from '../app/expenses.js';
 import { build } from './helpers.js';
 
 const URL_ = 'http://localhost/api/state';
@@ -150,7 +151,15 @@ test('a store that throws gets 503 storage with no internal text', async () => {
 
 // The group code (spec 009, decision 006)
 
-const SECRET_DATA = () => build(['Ola', 'Per'], ['Darts'], [['Darts', ['Ola', 'Per']]]);
+// Players, a ranking and one expense with the unique word "Beer".
+const SECRET = (() =>
+  addExpense(build(['Ola', 'Per'], ['Darts'], [['Darts', ['Ola', 'Per']]]), {
+    payerId: 'p-Ola',
+    rawAmount: '120',
+    what: 'Beer',
+    sharerIds: ['p-Ola', 'p-Per'],
+  }).state)();
+const SECRET_DATA = () => SECRET;
 const asRequest = (headers, method = 'GET', ip) =>
   new Request(URL_, {
     method,
@@ -164,14 +173,62 @@ async function savedStore(rev = 3) {
   return store;
 }
 
-test('AC1: GET without a code, with an empty code or with a wrong code gets 401 and no data', async () => {
+test('015 AC1: GET without a code or with an empty code gets 200 with the players and no expenses', async () => {
   const store = await savedStore();
-  for (const headers of [{}, { [CODE_HEADER]: '' }, { [CODE_HEADER]: '   ' }, { [CODE_HEADER]: '654321' }, { [CODE_HEADER]: '1234567' }]) {
+  for (const headers of [{}, { [CODE_HEADER]: '' }, { [CODE_HEADER]: '   ' }]) {
+    const response = await handleState(asRequest(headers), store, guard);
+    const text = await response.clone().text();
+    assert.equal(response.status, 200);
+    assert.match(text, /Ola/);
+    assert.doesNotMatch(text, /Beer|120|amountCents/);
+    const body = JSON.parse(text);
+    assert.equal(body.rev, 3);
+    assert.deepEqual(body.state, { ...SECRET_DATA(), expenses: [] });
+  }
+});
+
+test('015 AC2: a wrong non-empty code gets 401 and no data; the correct code gets the expenses', async () => {
+  const store = await savedStore();
+  for (const headers of [{ [CODE_HEADER]: '654321' }, { [CODE_HEADER]: '1234567' }]) {
     const response = await handleState(asRequest(headers), store, guard);
     const text = await response.clone().text();
     assert.equal(response.status, 401);
-    assert.doesNotMatch(text, /Ola|rev|state/);
+    assert.doesNotMatch(text, /Ola|Beer|rev|state/);
   }
+  const full = await check(await get(store), 200);
+  assert.deepEqual(full.state, SECRET_DATA());
+  assert.match(JSON.stringify(full), /Beer/);
+});
+
+test('015: the public answer on an empty store is rev 0 and state null, and the stored data is not changed by the read', async () => {
+  const store = memoryStore();
+  assert.deepEqual(await check(await handleState(asRequest({}), store, guard), 200), { rev: 0, state: null });
+  const saved = await savedStore(2);
+  await handleState(asRequest({}), saved, guard);
+  assert.deepEqual((await check(await get(saved), 200)).state, SECRET_DATA());
+});
+
+test('015 AC3: PUT without a code, with an empty code or with a wrong code gets 401 and the data does not change', async () => {
+  const store = await savedStore(3);
+  for (const code of [{}, { [CODE_HEADER]: '' }, { [CODE_HEADER]: '000000' }]) {
+    const response = await handleState(asRequest({ 'content-type': 'application/json', ...code }, 'PUT'), store, guard);
+    assert.deepEqual(await check(response, 401), { error: 'unauthorized' });
+  }
+  const after = await check(await get(store), 200);
+  assert.equal(after.rev, 3);
+  assert.deepEqual(after.state, SECRET_DATA());
+});
+
+test('015: a public copy cannot be saved without the code, and with the code the state is saved as sent', async () => {
+  const store = await savedStore(1);
+  const publicCopy = { ...SECRET_DATA(), expenses: [] };
+  const noCode = new Request(URL_, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ baseRev: 1, state: publicCopy }),
+  });
+  assert.equal((await handleState(noCode, store, guard)).status, 401);
+  assert.deepEqual((await check(await get(store), 200)).state, SECRET_DATA());
 });
 
 test('AC2: PUT with a wrong code gets 401 and leaves the data and rev alone', async () => {
@@ -188,7 +245,8 @@ test('the code is checked before the body or the storage is read', async () => {
   const spy = { read: async () => (touched = true), write: async () => (touched = true) };
   const request = new Request(URL_, { method: 'PUT', body: 'not json', headers: { 'content-type': 'text/plain' } });
   assert.equal((await handleState(request, spy, guard)).status, 401);
-  assert.equal((await handleState(asRequest({}), spy, guard)).status, 401);
+  assert.equal((await handleState(asRequest({}, 'PUT'), spy, guard)).status, 401);
+  assert.equal((await handleState(asRequest({ [CODE_HEADER]: '000000' }), spy, guard)).status, 401);
   assert.equal(touched, false);
 });
 
@@ -200,14 +258,21 @@ test('AC3: the correct code works as before, also with spaces around it', async 
   assert.equal((await put(store, { baseRev: 0, state: state() })).status, 409);
 });
 
-test('AC4: with no passcode on the server every request gets 503 not-set-up and no data', async () => {
+test('AC4 and 015 AC10: with no passcode on the server the public GET works and every other request gets 503 not-set-up', async () => {
   const store = await savedStore();
   for (const passcode of [undefined, '', '   ']) {
-    for (const code of [{}, { [CODE_HEADER]: '' }, { [CODE_HEADER]: CODE }, { [CODE_HEADER]: 'undefined' }]) {
-      for (const method of ['GET', 'PUT']) {
-        const response = await handleState(asRequest(code, method), store, { passcode });
-        assert.deepEqual(await check(response, 503), { error: 'not-set-up' });
-      }
+    const open = await handleState(asRequest({}), store, { passcode });
+    const text = await open.clone().text();
+    assert.equal(open.status, 200);
+    assert.match(text, /Ola/);
+    assert.doesNotMatch(text, /Beer/);
+    for (const code of [{ [CODE_HEADER]: CODE }, { [CODE_HEADER]: 'undefined' }]) {
+      const response = await handleState(asRequest(code), store, { passcode });
+      assert.deepEqual(await check(response, 503), { error: 'not-set-up' });
+    }
+    for (const code of [{}, { [CODE_HEADER]: '' }, { [CODE_HEADER]: CODE }]) {
+      const response = await handleState(asRequest(code, 'PUT'), store, { passcode });
+      assert.deepEqual(await check(response, 503), { error: 'not-set-up' });
     }
   }
   assert.equal((await check(await get(store), 200)).rev, 3);
@@ -230,15 +295,20 @@ test('AC5: the code is not in any response body or header, also on refusals', as
   }
 });
 
-test('the code in the URL is not accepted', async () => {
+test('the code in the URL is not accepted: the answer is the public one, without expenses', async () => {
   const store = await savedStore();
   const response = await handleState(new Request(`${URL_}?code=${CODE}`), store, guard);
-  assert.equal(response.status, 401);
+  const text = await response.text();
+  assert.equal(response.status, 200);
+  assert.doesNotMatch(text, /Beer/);
+  const put = new Request(`${URL_}?code=${CODE}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal((await handleState(put, store, guard)).status, 401);
 });
 
 test('the answer for a missing store comes after the code check', async () => {
-  assert.equal((await handleState(asRequest({}), null, guard)).status, 401);
+  assert.equal((await handleState(asRequest({ [CODE_HEADER]: '000000' }), null, guard)).status, 401);
   assert.equal((await handleState(asRequest({ [CODE_HEADER]: CODE }), null, guard)).status, 503);
+  assert.deepEqual(await check(await handleState(asRequest({}), null, guard), 503), { error: 'not-configured' });
 });
 
 // Guessing: 10 wrong codes per IP per 15 minutes
@@ -285,10 +355,32 @@ test('9 wrong codes and then the right one still get 200; right codes are never 
   for (let i = 0; i < 30; i++) assert.equal((await call('1.1.1.1', CODE)).status, 200);
 });
 
-test('a request with no code is refused but not counted', async () => {
+test('a request with no code is not counted: the public GET answers 200 and a PUT answers 401', async () => {
+  const clock = { now: 1_000_000 };
+  const limiter = memoryLimiter({ now: () => clock.now });
+  const store = memoryStore();
+  for (let i = 0; i < 30; i++) {
+    assert.equal((await handleState(asRequest({}, 'GET', '1.1.1.1'), store, { passcode: CODE, limiter })).status, 200);
+    assert.equal((await handleState(asRequest({}, 'PUT', '1.1.1.1'), store, { passcode: CODE, limiter })).status, 401);
+  }
+  assert.equal(await limiter.count('1.1.1.1'), 0);
+  assert.equal((await handleState(asRequest({ [CODE_HEADER]: CODE }, 'GET', '1.1.1.1'), store, { passcode: CODE, limiter })).status, 200);
+});
+
+test('015: a blocked IP still gets the public GET, and nothing else; the public GET does not read the counter', async () => {
   const { call } = guarded();
-  for (let i = 0; i < 30; i++) assert.equal((await call('1.1.1.1', undefined)).status, 401);
-  assert.equal((await call('1.1.1.1', CODE)).status, 200);
+  for (let i = 0; i < MAX_WRONG_CODES; i++) await call('1.1.1.1', '000000');
+  assert.equal((await call('1.1.1.1', CODE)).status, 429);
+  assert.equal((await call('1.1.1.1', undefined)).status, 200);
+  const broken = { count: async () => { throw new Error('redis down'); }, add: async () => 1 };
+  const response = await handleState(asRequest({}), memoryStore(), { passcode: CODE, limiter: broken });
+  assert.equal(response.status, 200);
+});
+
+test('015 AC2: a wrong code on GET counts toward the limit', async () => {
+  const { limiter, call } = guarded();
+  await call('1.1.1.1', '000000');
+  assert.equal(await limiter.count('1.1.1.1'), 1);
 });
 
 test('the counter is not touched when the server has no passcode', async () => {

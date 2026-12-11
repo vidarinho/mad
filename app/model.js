@@ -10,6 +10,9 @@ export function createEmptyState() {
   return { version: STATE_VERSION, participants: [], activities: [], rankings: [], expenses: [] };
 }
 
+// The part of the state that every phone may see without the group code (spec 015): no expenses.
+export const toPublicState = (state) => ({ ...state, expenses: [] });
+
 export function defaultMakeId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }

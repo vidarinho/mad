@@ -1,7 +1,7 @@
 // Builds the screens from the state. DOM only; all rules live in the pure modules.
 
 import { h } from './dom.js';
-import { DELETE_GAME, DELETE_PLAYER, nameError, RANKING, SETUP } from './copy.js';
+import { DELETE_GAME, DELETE_PLAYER, nameError, OPEN, RANKING, SETUP } from './copy.js';
 import { computeSettlement, expenseTitle, formatAmount, paidTotals } from './expenses.js';
 import { plural } from './format.js';
 import { snailRank } from './fx.js';
@@ -68,30 +68,34 @@ function missingNotice(state) {
   return h('p', { class: 'notice', role: 'status' }, `Add ${needs.join(' and ')} before you can rank games.`);
 }
 
-export function topListView({ state, actions }) {
+// ui.readOnly (spec 015): the open view has no control that changes data.
+export function topListView({ state, ui, actions }) {
   const rows = computeLeaderboard(state);
   const title = h(
     'div',
     { class: 'topbar' },
     h('h1', { class: 'page-title' }, 'Top list'),
-    h(
-      'button',
-      { type: 'button', class: 'btn text edit-toggle', 'data-focus': 'add-menu', onclick: actions.openAddMenu },
-      h('span', { 'aria-hidden': 'true' }, '+ '),
-      SETUP.addButton,
-    ),
+    !ui.readOnly &&
+      h(
+        'button',
+        { type: 'button', class: 'btn text edit-toggle', 'data-focus': 'add-menu', onclick: actions.openAddMenu },
+        h('span', { 'aria-hidden': 'true' }, '+ '),
+        SETUP.addButton,
+      ),
   );
-  const notice = !canRecordPoints(state) && missingNotice(state);
+  const notice = !ui.readOnly && !canRecordPoints(state) && missingNotice(state);
   if (rows.length === 0) {
     return h(
       'section',
       {},
       title,
       notice,
-      emptyState('No players yet', 'Add the people playing tonight to start the top list.', {
-        label: 'Add players',
-        onClick: () => actions.goTab('players', 'player-name'),
-      }),
+      ui.readOnly
+        ? emptyState('No players yet', OPEN.noPlayers)
+        : emptyState('No players yet', 'Add the people playing tonight to start the top list.', {
+            label: 'Add players',
+            onClick: () => actions.goTab('players', 'player-name'),
+          }),
     );
   }
   const snail = snailRank(rows);
@@ -101,7 +105,7 @@ export function topListView({ state, actions }) {
     h(
       'p',
       { class: 'hint' },
-      `${RANKING.topHint} `,
+      `${ui.readOnly ? OPEN.noPoints : RANKING.topHint} `,
       h('button', { type: 'button', class: 'link', onclick: () => actions.goTab('games') }, 'Go to Games'),
     );
   return h(
@@ -205,7 +209,7 @@ export function gamesView({ state, ui, actions }) {
   const games = [...state.activities].reverse();
   // The open row can be gone after a refresh from another phone.
   if (ui.swipeOpen && !games.some((g) => g.id === ui.swipeOpen)) ui.swipeOpen = null;
-  const editing = games.length > 0 && ui.editGames === true;
+  const editing = !ui.readOnly && games.length > 0 && ui.editGames === true;
   const list =
     games.length > 0 &&
     swipeList(
@@ -247,10 +251,11 @@ export function gamesView({ state, ui, actions }) {
           id: game.id,
           open: ui.swipeOpen === game.id,
           label: DELETE_GAME.label(game.name),
-          onDelete: () => actions.deleteGame(game.id),
+          onDelete: ui.readOnly ? null : () => actions.deleteGame(game.id),
           front,
         });
       }),
+      ui.readOnly,
     );
   return h(
     'section',
@@ -259,24 +264,26 @@ export function gamesView({ state, ui, actions }) {
       'div',
       { class: 'topbar' },
       h('h1', { class: 'page-title' }, 'Games'),
-      games.length > 0 &&
+      !ui.readOnly &&
+        games.length > 0 &&
         h(
           'button',
           { type: 'button', class: 'btn text edit-toggle', 'data-focus': 'edit-games', onclick: actions.toggleEditGames },
           editing ? DELETE_GAME.done : DELETE_GAME.edit,
         ),
     ),
-    addForm({
-      kind: 'game',
-      label: 'Game name',
-      placeholder: 'Game name, e.g. Darts',
-      button: 'Add game',
-      ui,
-      onSubmit: actions.addGame,
-    }),
+    !ui.readOnly &&
+      addForm({
+        kind: 'game',
+        label: 'Game name',
+        placeholder: 'Game name, e.g. Darts',
+        button: 'Add game',
+        ui,
+        onSubmit: actions.addGame,
+      }),
     games.length === 0
-      ? emptyState('No games yet', 'Add what you are playing, like Darts or Pool.')
-      : [!editing && h('p', { class: 'muted hint-line' }, DELETE_GAME.hint), list],
+      ? emptyState('No games yet', ui.readOnly ? OPEN.noGames : 'Add what you are playing, like Darts or Pool.')
+      : [!editing && !ui.readOnly && h('p', { class: 'muted hint-line' }, DELETE_GAME.hint), list],
   );
 }
 
@@ -353,10 +360,12 @@ export function gameView({ state, ui, actions }) {
     );
   }
   const result = gameResult(state, game.id);
-  const canRank = state.participants.length >= MIN_RANKED;
+  const canRank = !ui.readOnly && state.participants.length >= MIN_RANKED;
 
   let body;
-  if (state.participants.length === 0) {
+  if (ui.readOnly && !result) {
+    body = emptyState(RANKING.noRankingTitle, OPEN.noRanking);
+  } else if (state.participants.length === 0) {
     body = emptyState('Add players first', 'A ranking needs players.', {
       label: 'Go to Players',
       onClick: () => actions.goTab('players', 'player-name'),
@@ -380,19 +389,21 @@ export function gameView({ state, ui, actions }) {
         'div',
         { class: 'results-head' },
         h('h2', { class: 'section-title' }, RANKING.resultsTitle(result.rows.length)),
-        h(
-          'button',
-          { type: 'button', class: 'btn text', 'data-focus': 'change-ranking', onclick: () => actions.openRanking(game.id, 'game') },
-          RANKING.change,
-        ),
+        !ui.readOnly &&
+          h(
+            'button',
+            { type: 'button', class: 'btn text', 'data-focus': 'change-ranking', onclick: () => actions.openRanking(game.id, 'game') },
+            RANKING.change,
+          ),
       ),
       h('ol', { class: 'rows' }, result.rows.map((row) => resultRow(row, ui.highlight === game.id))),
       result.didNotPlay.length > 0 && h('p', { class: 'muted did-not-play' }, RANKING.didNotPlay(result.didNotPlay)),
-      h(
-        'div',
-        { class: 'remove-ranking' },
-        h('button', { type: 'button', class: 'btn destructive big', onclick: () => actions.removeRanking(game.id) }, RANKING.remove),
-      ),
+      !ui.readOnly &&
+        h(
+          'div',
+          { class: 'remove-ranking' },
+          h('button', { type: 'button', class: 'btn destructive big', onclick: () => actions.removeRanking(game.id) }, RANKING.remove),
+        ),
     ];
   }
 
@@ -592,27 +603,30 @@ function trashIcon() {
 
 // One row of a swipe list: the red Delete action under a front that slides left.
 // The front is built by the caller (a plain row, or a button that opens something).
+// Without onDelete (the open view) there is no Delete action under the front.
 function swipeItem({ id, open, label, onDelete, front }) {
   return h(
     'li',
     { class: `swipe${open ? ' is-open' : ''}`, 'data-id': id },
-    h(
-      'div',
-      { class: 'swipe-action' },
+    onDelete &&
       h(
-        'button',
-        { type: 'button', class: 'swipe-delete', 'aria-label': label, 'data-focus': `delete-${id}`, onclick: onDelete },
-        trashIcon(),
-        h('span', {}, DELETE_PLAYER.delete),
+        'div',
+        { class: 'swipe-action' },
+        h(
+          'button',
+          { type: 'button', class: 'swipe-delete', 'aria-label': label, 'data-focus': `delete-${id}`, onclick: onDelete },
+          trashIcon(),
+          h('span', {}, DELETE_PLAYER.delete),
+        ),
       ),
-    ),
     front,
   );
 }
 
 // The list that holds swipe rows, with the swipe listeners on it. One row is open at a time (ui.swipeOpen).
-function swipeList(ui, editing, items) {
+function swipeList(ui, editing, items, readOnly = false) {
   const list = h('ul', { class: `rows${editing ? ' editing' : ''}` }, items);
+  if (readOnly) return list;
   attachSwipeRows(list, {
     getOpenId: () => ui.swipeOpen,
     setOpenId: (id) => {
@@ -627,7 +641,7 @@ export function playersView({ state, ui, actions }) {
   const canClear = state.participants.length + state.activities.length + state.rankings.length + state.expenses.length > 0;
   // The open row can be gone after a refresh from another phone.
   if (ui.swipeOpen && !players.some((p) => p.id === ui.swipeOpen)) ui.swipeOpen = null;
-  const editing = players.length > 0 && ui.editPlayers === true;
+  const editing = !ui.readOnly && players.length > 0 && ui.editPlayers === true;
   const list =
     players.length > 0 &&
     swipeList(
@@ -638,7 +652,7 @@ export function playersView({ state, ui, actions }) {
           id: p.id,
           open: ui.swipeOpen === p.id,
           label: DELETE_PLAYER.label(p.name),
-          onDelete: () => actions.deletePlayer(p.id),
+          onDelete: ui.readOnly ? null : () => actions.deletePlayer(p.id),
           front: h(
             'div',
             { class: `row swipe-front${ui.highlight === p.id ? ' new' : ''}` },
@@ -647,6 +661,7 @@ export function playersView({ state, ui, actions }) {
           ),
         }),
       ),
+      ui.readOnly,
     );
   return h(
     'section',
@@ -655,7 +670,8 @@ export function playersView({ state, ui, actions }) {
       'div',
       { class: 'topbar' },
       h('h1', { class: 'page-title' }, 'Players'),
-      players.length > 0 &&
+      !ui.readOnly &&
+        players.length > 0 &&
         h(
           'button',
           { type: 'button', class: 'btn text edit-toggle', 'data-focus': 'edit-players', onclick: actions.toggleEditPlayers },
@@ -663,18 +679,20 @@ export function playersView({ state, ui, actions }) {
         ),
     ),
     players.length > 0 && h('p', { class: 'muted count' }, plural(players.length, 'player')),
-    addForm({
-      kind: 'player',
-      label: 'Player name',
-      placeholder: 'Player name',
-      button: 'Add player',
-      ui,
-      onSubmit: actions.addPlayer,
-    }),
+    !ui.readOnly &&
+      addForm({
+        kind: 'player',
+        label: 'Player name',
+        placeholder: 'Player name',
+        button: 'Add player',
+        ui,
+        onSubmit: actions.addPlayer,
+      }),
     players.length === 0
-      ? emptyState('No players yet', 'Add everyone who is playing. You can add more later.')
-      : [!editing && h('p', { class: 'muted hint-line' }, DELETE_PLAYER.hint), list],
-    canClear &&
+      ? emptyState('No players yet', ui.readOnly ? OPEN.noPlayers : 'Add everyone who is playing. You can add more later.')
+      : [!editing && !ui.readOnly && h('p', { class: 'muted hint-line' }, DELETE_PLAYER.hint), list],
+    !ui.readOnly &&
+      canClear &&
       h(
         'div',
         { class: 'new-night' },

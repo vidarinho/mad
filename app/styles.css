@@ -196,6 +196,8 @@ button { font: inherit; color: inherit; }
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
+/* The open view has no Expenses tab; the 3 others share the bar. */
+.tab[hidden] { display: none; }
 .tab[aria-current="page"] { color: var(--accent); border-top-color: var(--accent); }
 .tab[aria-current="page"] svg .shape { fill: currentColor; fill-opacity: 0.25; }
 .tab:active { background: var(--surface-raised); }

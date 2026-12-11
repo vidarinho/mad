@@ -11,6 +11,7 @@ import {
   removeRanking,
   renameActivity,
   saveRanking,
+  toPublicState,
 } from './model.js';
 import {
   canSaveDraft,
@@ -37,7 +38,7 @@ import {
 import { loadState, saveState } from './storage.js';
 import { createSync } from './sync.js';
 import { renderSyncBar } from './syncbar.js';
-import { DELETE_GAME, deletedGameMessage, deletedPlayerMessage, RANKING, SETUP, SYNC } from './copy.js';
+import { DELETE_GAME, deletedGameMessage, deletedPlayerMessage, OPEN, RANKING, SETUP, SYNC } from './copy.js';
 import { isSetupEmpty, shouldShowWizard, WIZARD_STEPS, wizardBlocker } from './setup.js';
 import { setOpenRow } from './swipe.js';
 import { celebrate, initDisco, initSnow, winnerQuip } from './fx.js';
@@ -76,6 +77,7 @@ const ui = {
   editPlayers: false,
   editGames: false,
   renameGame: null, // { id, draft, error } while a game row on the Games tab shows its rename field (014)
+  readOnly: true, // no group code on this phone (spec 015): scores only, nothing changes; set again by readOnly()
   saveFailed: storage === null,
   wizard: null, // { step: 1 | 2 } while the setup wizard shows on this phone
   skipped: false, // "Skip setup" was used since the page was loaded
@@ -90,24 +92,38 @@ const tabs = [...document.querySelectorAll('.tab')];
 const SAVING_DELAY_MS = 400;
 let savingTimer = null;
 
-// While locked the page holds no shared data and no bar (design 009).
+// While the code screen shows ("Unlock admin"), the page shows only that screen.
 let locked = false;
 
+// A phone with no code is read-only (spec 015), unless the server turned out to be missing (local-only).
+const readOnly = () => syncer.mode !== 'local' && !syncer.hasCode;
+
 const renderSync = () => {
-  if (!locked) renderSyncBar({ mode: syncer.mode, ...ui.sync });
+  if (!locked) renderSyncBar({ mode: syncer.mode, readOnly: ui.readOnly, ...ui.sync });
 };
 
-// The server refused the code (or there is none yet): empty the page of data and show the code screen.
-function lockApp(reason) {
+// "Unlock admin": show the code form. The open view stays as it was behind it.
+function showUnlock() {
+  if (locked) return;
   locked = true;
   closeDialogs();
   hideToast();
-  app.replaceChildren();
   document.body.classList.add('locked');
-  showLock(reason);
+  showLock();
 }
 
-// The code was accepted, or the app does not need one (local-only): show the app again on the same tab.
+// Cancel on the code form: back to the open view.
+function closeUnlock() {
+  if (!locked) return;
+  locked = false;
+  document.body.classList.remove('locked');
+  hideLock();
+  render();
+  renderSync();
+  document.getElementById('sync-admin').focus();
+}
+
+// The code was accepted: show the full app on the same tab.
 function openApp() {
   locked = false;
   maybeOpenWizard();
@@ -126,7 +142,7 @@ const announce = (text) => {
 // The wizard opens when the shared data arrives (first reply, a refresh that changed it, an unlock, a
 // Clear everything), not after this phone's own edits. Once open it stays open until Start or Skip setup.
 function maybeOpenWizard() {
-  if (ui.wizard || !shouldShowWizard({ state, status: ui.sync.status, skipped: ui.skipped })) return;
+  if (readOnly() || ui.wizard || !shouldShowWizard({ state, status: ui.sync.status, skipped: ui.skipped })) return;
   ui.wizard = { step: 1 };
   ui.errors = {};
   ui.focus = 'wizard-heading';
@@ -134,6 +150,7 @@ function maybeOpenWizard() {
 }
 
 function commit(next) {
+  if (readOnly()) return; // the open view never changes data
   state = next;
   ui.saveFailed = !saveState(storage, state);
   ui.sync.notice = null;
@@ -172,18 +189,29 @@ function reconcileRankingScreen() {
   ui.sync.notice = 'conflict';
   announce('');
 }
-function onSyncChange({ state: next, status, notice, lock }) {
+// The phone went back to the open view (Lock admin, or the code changed): nothing that changes data stays open.
+function becameReadOnly() {
+  closeDialogs();
+  hideToast();
+  ui.wizard = null;
+  ui.ranking = null;
+  ui.editPlayers = false;
+  ui.editGames = false;
+  ui.renameGame = null;
+  ui.swipeOpen = null;
+  ui.errors = {};
+  ui.drafts = {};
+  if (ui.tab === 'expenses') ui.tab = 'top';
+  announce('');
+}
+
+function onSyncChange({ state: next, status, notice }) {
   clearTimeout(savingTimer);
   savingTimer = null;
   ui.sync.saving = false;
   const firstReply = ui.sync.status === null;
   // Reaching the server after the first reply failed (offline) counts as the data arriving too.
   const reached = (ui.sync.status === null || ui.sync.status === 'offline') && status !== 'offline';
-  if (status === 'locked') {
-    ui.sync.status = null;
-    lockApp(lock);
-    return;
-  }
   ui.sync.status = status;
   if (notice) {
     ui.sync.notice = notice;
@@ -195,12 +223,16 @@ function onSyncChange({ state: next, status, notice, lock }) {
     ui.saveFailed = !saveState(storage, state);
     if (ui.ranking) reconcileRankingScreen();
   }
+  if (readOnly() !== ui.readOnly) {
+    ui.readOnly = readOnly();
+    if (ui.readOnly) becameReadOnly();
+  }
   if (notice === 'conflict' && ui.wizard) {
     ui.wizard = null; // the app shows the shared data
     announce('');
   }
   if (next || firstReply || reached) maybeOpenWizard();
-  if (locked) openApp();
+  if (locked && !ui.readOnly) openApp();
   else if (next || firstReply || reached) render();
   renderSync();
 }
@@ -211,6 +243,7 @@ const syncer = createSync({
   getState: () => state,
   onChange: onSyncChange,
 });
+ui.readOnly = readOnly();
 
 // Loads the shared data. announce: say the result to screen readers (the Refresh button).
 async function refresh(announce) {
@@ -234,11 +267,24 @@ async function retry() {
   renderSync();
 }
 
+// "Lock admin": the code and the expenses leave this phone, and it shows scores only.
+async function lockAdmin() {
+  if (ui.sync.busy) return;
+  ui.sync.busy = 'refreshing';
+  ui.sync.notice = null;
+  renderSync();
+  await syncer.lockAdmin();
+  ui.sync.busy = null;
+  ui.sync.live = OPEN.lockedLive;
+  renderSync();
+}
+
 function render() {
   if (locked) return;
   if (!isSetupEmpty(state)) ui.skipped = false;
-  // A phone with no data waits for the first reply before it draws anything, so a phone that joins a set-up group never flashes the wizard.
-  const waiting = ui.sync.status === null && !ui.wizard && isSetupEmpty(state);
+  // A phone with no data, or with no code, waits for the first reply before it draws anything: a phone that joins a
+  // set-up group never flashes the wizard, and a local-only phone never shows its data without the expenses.
+  const waiting = ui.sync.status === null && !ui.wizard && (isSetupEmpty(state) || ui.readOnly);
   document.body.classList.toggle('setup', waiting || ui.wizard !== null);
   if (waiting) {
     app.replaceChildren();
@@ -250,11 +296,14 @@ function render() {
     players: playersView,
     expenses: expensesView,
   };
+  if (ui.readOnly && ui.tab === 'expenses') ui.tab = 'top';
   const view = ui.wizard ? wizardView : views[ui.tab];
   const scrollY = ui.ranking && !ui.wizard ? window.scrollY : 0; // the ranking screen is drawn again on every change
-  app.replaceChildren(view({ state, ui, actions }));
+  // The open view only ever draws the public part, whatever is in `state`.
+  app.replaceChildren(view({ state: ui.readOnly ? toPublicState(state) : state, ui, actions }));
   if (scrollY > 0) window.scrollTo(0, scrollY);
   for (const tab of tabs) {
+    tab.hidden = ui.readOnly && tab.dataset.tab === 'expenses';
     if (tab.dataset.tab === ui.tab) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
@@ -387,7 +436,7 @@ const actions = {
 
   // A game with no ranking opens the ranking screen at once (needs 2 players); a ranked game opens its result.
   openGame(id) {
-    if (!rankingForActivity(state, id) && state.participants.length >= MIN_RANKED) {
+    if (!ui.readOnly && !rankingForActivity(state, id) && state.participants.length >= MIN_RANKED) {
       actions.openRanking(id, 'list');
       return;
     }
@@ -659,6 +708,7 @@ for (const tab of tabs) tab.addEventListener('click', () => actions.goTab(tab.da
 document.getElementById('sync-refresh').addEventListener('click', actions.refresh);
 document.getElementById('sync-retry').addEventListener('click', actions.retry);
 document.getElementById('sync-dismiss').addEventListener('click', actions.dismissNotice);
+document.getElementById('sync-admin').addEventListener('click', () => (ui.readOnly ? showUnlock() : lockAdmin()));
 // Coming back to the tab (for example after the phone was locked) loads the newest shared data.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') refresh(false);
@@ -667,13 +717,8 @@ window.addEventListener('resize', renderSync);
 
 initSnow(document.getElementById('snow-toggle'), storage);
 initDisco(document.getElementById('header-img'));
-initLock({ unlock: (typed) => syncer.unlock(typed), retry: () => syncer.refresh() });
+initLock({ unlock: (typed) => syncer.unlock(typed), cancel: closeUnlock });
 
-// A phone without a code shows nothing until the server has answered: a code screen, or local-only.
-if (syncer.hasCode) {
-  render();
-} else {
-  locked = true;
-  document.body.classList.add('locked');
-}
+// A phone without a code draws nothing until the server has answered (or it knows it is offline).
+render();
 refresh(false);

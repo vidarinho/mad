@@ -624,6 +624,7 @@ test('without any storage object the sync still works for this session', async (
   const a = phone(net, { state: ola(), storage: null });
   await a.sync.start();
   assert.equal(await a.sync.unlock(CODE), 'ok'); // the code is kept in memory only
+  await a.commit(ola());
   await a.commit(rank(a.state));
   assert.equal(a.status, 'synced');
   const b = phone(net);
@@ -674,55 +675,108 @@ test('the sync meta key is kept apart from the state key', async () => {
   assert.notEqual(SYNC_KEY, STORAGE_KEY);
 });
 
-// The group code (spec 009, decision 006)
+// The group code and the open view (specs 009 and 015)
 
 const noCode = (net, options = {}) => phone(net, { storage: fakeStorage(), ...options });
 const names = (p) => p.state.participants.map((x) => x.name);
 const lastChange = (p) => p.changes.at(-1);
-
-test('AC8: a phone with cached data and no code is locked and is never given a state to show', async () => {
+// The page keeps a notice until the user dismisses it, so look at every change, not only the last one.
+const noticed = (p, notice) => p.changes.some((c) => c.notice === notice);
+const BEER = { payerId: 'p-Ola', rawAmount: '120', what: 'Beer', sharerIds: ['p-Ola', 'p-Per'] };
+const withBeer = (state) => addExpense(state, BEER).state;
+const puts = (net) => net.calls.filter((c) => c.method === 'PUT');
+const serverState = async (net) => JSON.parse((await net.store.read()).stateText);
+// A group with Ola, Per, Darts and the expense Beer, saved by an admin phone.
+async function groupWithBeer() {
   const net = network();
-  const a = noCode(net, { state: build(['Kari'], []) });
+  const admin = phone(net, { state: withBeer(ola()) });
+  await admin.sync.start();
+  assert.equal((await serverState(net)).expenses.length, 1);
+  return { net, admin };
+}
+
+test('015 AC4: a phone with no code loads the public data: players, no expenses, and no code in the request', async () => {
+  const { net } = await groupWithBeer();
+  net.calls.length = 0;
+  const a = noCode(net);
   await a.sync.start();
-  assert.deepEqual(lastChange(a), { status: 'locked', lock: 'needed' });
-  assert.equal(a.sync.lock, 'needed');
-  assert.ok(a.changes.every((c) => !c.state));
+  assert.equal(a.status, 'synced');
+  assert.equal(a.sync.hasCode, false);
+  assert.deepEqual(names(a), ['Ola', 'Per']);
+  assert.equal(a.state.expenses.length, 0);
+  assert.ok(!JSON.stringify(a.storage.data).includes('Beer'));
   assert.equal(net.calls.length, 1);
+  assert.equal(net.calls[0].method, 'GET');
   assert.equal(net.calls[0].headers['x-mad-code'], undefined);
 });
 
-test('AC9: a wrong code is refused, nothing is stored and the phone stays locked', async () => {
-  const net = network();
-  const a = noCode(net, { state: build(['Kari'], []) });
+test('015: cached expenses on a phone with no code are replaced by the public data on the first reply', async () => {
+  const { net } = await groupWithBeer();
+  const a = noCode(net, { state: withBeer(ola()) });
   await a.sync.start();
-  assert.equal(await a.sync.unlock('654321'), 'wrong');
-  assert.equal(a.sync.lock, 'needed');
-  assert.equal(loadCode(a.storage), null);
-  assert.ok(!(CODE_KEY in a.storage.data));
-  assert.deepEqual(names(a), ['Kari']);
+  assert.equal(a.state.expenses.length, 0);
+  assert.equal(loadState(a.storage).expenses.length, 0);
+  // Also when the revision is the one that the phone already knows.
+  saveSyncMeta(a.storage, { rev: 1, dirty: false });
+  const b = noCode(net, { state: withBeer(ola()), storage: a.storage });
+  await b.sync.start();
+  assert.equal(b.state.expenses.length, 0);
 });
 
-test('AC10 and AC11: the code with spaces around it unlocks, shows the shared data, and is remembered', async () => {
-  const net = network();
-  const b = phone(net, { state: ola() });
-  await b.sync.start();
+test('015: a server that sends expenses to a phone with no code is not believed: they are cut on the phone', async () => {
+  const full = withBeer(ola());
+  const fetchFn = async () => Response.json({ rev: 4, state: full });
+  const a = noCode(network(), { fetchFn });
+  await a.sync.start();
+  assert.equal(a.state.expenses.length, 0);
+  assert.equal(names(a).length, 2);
+});
+
+test('015 AC6/6: a phone with no code never sends a PUT, also when it is told to save', async () => {
+  const { net } = await groupWithBeer();
+  const a = noCode(net);
+  await a.sync.start();
+  await a.commit(rank(a.state));
+  await a.sync.save();
+  await a.sync.retry();
+  await a.sync.refresh();
+  assert.deepEqual(puts(net).filter((c) => c.headers['x-mad-code'] === undefined), []);
+  assert.equal(puts(net).length, 1); // only the first upload of the admin phone
+  assert.notEqual(loadSyncMeta(a.storage)?.dirty, true);
+  assert.equal((await serverState(net)).rankings.length, 0);
+});
+
+test('015 AC6: a wrong code is refused, nothing is stored and the phone stays read-only', async () => {
+  const { net } = await groupWithBeer();
+  const a = noCode(net);
+  await a.sync.start();
+  const before = a.changes.length;
+  assert.equal(await a.sync.unlock('654321'), 'wrong');
+  assert.equal(a.sync.hasCode, false);
+  assert.equal(loadCode(a.storage), null);
+  assert.ok(!(CODE_KEY in a.storage.data));
+  assert.equal(a.changes.length, before);
+  assert.equal(a.state.expenses.length, 0);
+});
+
+test('015 AC5: the code with spaces around it unlocks, the full data with expenses shows, and the phone stays admin after a reload', async () => {
+  const { net } = await groupWithBeer();
   const a = noCode(net);
   await a.sync.start();
   assert.equal(await a.sync.unlock(`  ${CODE} `), 'ok');
   assert.equal(a.status, 'synced');
-  assert.equal(a.sync.lock, null);
-  assert.deepEqual(names(a), ['Ola', 'Per']);
+  assert.equal(a.sync.hasCode, true);
+  assert.equal(a.state.expenses.length, 1);
+  assert.equal(a.state.expenses[0].what, 'Beer');
   assert.equal(loadCode(a.storage), CODE);
-  // Later: the page reloads and asks for no code.
   const reopened = phone(net, { state: loadState(a.storage), storage: a.storage });
   assert.equal(reopened.sync.hasCode, true);
   await reopened.sync.start();
   assert.equal(reopened.status, 'synced');
-  assert.equal(reopened.sync.lock, null);
-  assert.deepEqual(names(reopened), ['Ola', 'Per']);
+  assert.equal(reopened.state.expenses.length, 1);
 });
 
-test('the code goes in a request header for GET and PUT, never in the URL', async () => {
+test('the code goes in a request header for GET and PUT, never in the URL, and only after the unlock', async () => {
   const net = network();
   const a = noCode(net);
   await a.sync.start();
@@ -730,27 +784,30 @@ test('the code goes in a request header for GET and PUT, never in the URL', asyn
   await a.commit(ola());
   const withCode = net.calls.filter((c) => c.headers['x-mad-code'] === CODE);
   assert.deepEqual(withCode.map((c) => c.method), ['GET', 'PUT']);
+  assert.deepEqual(net.calls.filter((c) => c.headers['x-mad-code'] === undefined).map((c) => c.method), ['GET']);
   assert.ok(net.calls.every((c) => !String(c.url).includes(CODE)));
 });
 
-test('AC12: with the network off Unlock gives offline, nothing is stored and the phone stays locked', async () => {
+test('AC12: with the network off Unlock gives offline, nothing is stored and the phone stays read-only', async () => {
   const net = network();
   const a = noCode(net);
   await a.sync.start();
   net.online = false;
   assert.equal(await a.sync.unlock(CODE), 'offline');
-  assert.equal(a.sync.lock, 'needed');
+  assert.equal(a.sync.hasCode, false);
   assert.equal(loadCode(a.storage), null);
   net.online = true;
   assert.equal(await a.sync.unlock(CODE), 'ok');
 });
 
-test('a phone with no code that opens with no connection is locked, not offline', async () => {
+test('015: a phone with no code that opens with no connection shows its cached public data as offline', async () => {
   const net = network();
   net.online = false;
   const a = noCode(net, { state: build(['Kari'], []) });
   await a.sync.start();
-  assert.deepEqual(lastChange(a), { status: 'locked', lock: 'needed' });
+  assert.deepEqual(lastChange(a), { status: 'offline' });
+  assert.deepEqual(names(a), ['Kari']);
+  assert.equal(a.sync.hasCode, false);
 });
 
 test('a code with a space inside or a character outside ASCII is wrong without a request', async () => {
@@ -763,52 +820,81 @@ test('a code with a space inside or a character outside ASCII is wrong without a
   assert.equal(net.calls.length, before);
 });
 
-test('AC13: empty shared data takes the cached data of a phone from the 007 version, and phone B sees it', async () => {
+// No public copy ever reaches the server (spec 015 item 6)
+
+test('015 AC9: with empty shared data a phone with cached data unlocks, uploads nothing and shows the empty data', async () => {
   const net = network();
-  const local = rank(ola());
-  const a = noCode(net, { state: local });
+  const a = noCode(net, { state: rank(ola()) });
   await a.sync.start();
   assert.equal(await a.sync.unlock(CODE), 'ok');
+  assert.equal(puts(net).length, 0);
+  assert.equal((await net.store.read()).rev, 0);
+  assert.equal(a.state.participants.length, 0);
   assert.equal(a.status, 'synced');
-  assert.equal(total(a), 4);
-  const b = noCode(net);
-  await b.sync.start();
-  await b.sync.unlock(CODE);
-  assert.deepEqual(b.state, local);
+  assert.equal(a.sync.hasCode, true);
 });
 
-test('a phone from the 007 version with other shared data gets the shared data after the code (not merged)', async () => {
-  const net = network();
-  const b = phone(net, { state: build(['Per'], []) });
-  await b.sync.start();
+test('015 AC9: a phone that unlocks at the revision it already has takes the full data, so its next change keeps the expenses', async () => {
+  const { net } = await groupWithBeer();
+  const a = noCode(net);
+  await a.sync.start(); // the public copy at rev 1
+  assert.equal(loadSyncMeta(a.storage).rev, 1);
+  await a.sync.unlock(CODE); // the same rev 1
+  assert.equal(a.state.expenses.length, 1);
+  await a.commit(rank(a.state));
+  const server = await serverState(net);
+  assert.equal(server.expenses.length, 1);
+  assert.equal(server.expenses[0].what, 'Beer');
+  assert.equal(server.rankings.length, 1);
+});
+
+test('015 AC9: a public reply that arrives after the unlock is dropped, and does not replace the full data', async () => {
+  const { net } = await groupWithBeer();
+  const gates = { coded: Promise.withResolvers(), open: Promise.withResolvers() };
+  const fetchFn = async (url, init) => {
+    await (init.headers['x-mad-code'] ? gates.coded : gates.open).promise;
+    return net.fetch(url, init);
+  };
+  const a = noCode(net, { fetchFn });
+  const unlocking = a.sync.unlock(CODE);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const refreshing = a.sync.refresh(); // the public load starts while the unlock is in flight
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  gates.coded.resolve();
+  assert.equal(await unlocking, 'ok');
+  gates.open.resolve();
+  await refreshing;
+  assert.equal(a.state.expenses.length, 1);
+  assert.equal(a.sync.hasCode, true);
+  await a.commit(rank(a.state));
+  assert.equal((await serverState(net)).expenses.length, 1);
+});
+
+test('015: the cached data of a phone from the 009 version, with no code, is not uploaded after the unlock', async () => {
+  const { net } = await groupWithBeer();
   const a = noCode(net, { state: build(['Kari'], []) });
   await a.sync.start();
   await a.sync.unlock(CODE);
-  assert.deepEqual(names(a), ['Per']);
+  assert.deepEqual(names(a), ['Ola', 'Per']);
   assert.equal(a.notice, null);
+  assert.equal(puts(net).length, 1); // the admin phone's first upload only
+  assert.deepEqual((await serverState(net)).participants.map((p) => p.name), ['Ola', 'Per']);
 });
 
-test('AC14: after 10 wrong codes Unlock gives too-many, even with the right code', async () => {
-  const net = network();
+test('after 10 wrong codes Unlock gives too-many, even with the right code, and the phone still loads the public data', async () => {
+  const { net } = await groupWithBeer();
   const a = noCode(net);
   await a.sync.start();
   for (let i = 0; i < 10; i++) assert.equal(await a.sync.unlock('000000'), 'wrong');
   assert.equal(await a.sync.unlock(CODE), 'too-many');
-  assert.equal(a.sync.lock, 'needed');
+  assert.equal(a.sync.hasCode, false);
   assert.equal(loadCode(a.storage), null);
+  await a.sync.refresh();
+  assert.equal(a.status, 'synced');
+  assert.deepEqual(names(a), ['Ola', 'Per']);
 });
 
-test('a phone with no code on a blocked network is locked with too-many', async () => {
-  const net = network();
-  const a = noCode(net);
-  await a.sync.start();
-  for (let i = 0; i < 10; i++) await a.sync.unlock('000000');
-  const reloaded = noCode(net);
-  await reloaded.sync.start();
-  assert.deepEqual(lastChange(reloaded), { status: 'locked', lock: 'too-many' });
-});
-
-test('a phone that has its code and sits on a blocked network is not locked and keeps its code', async () => {
+test('a phone that has its code and sits on a blocked network is not changed and keeps its code', async () => {
   const net = network();
   const a = phone(net, { state: ola() });
   await a.sync.start();
@@ -817,140 +903,184 @@ test('a phone that has its code and sits on a blocked network is not locked and 
   for (let i = 0; i < 10; i++) await stranger.sync.unlock('000000');
   await a.sync.refresh();
   assert.equal(a.status, 'offline');
-  assert.equal(a.sync.lock, null);
+  assert.equal(a.sync.hasCode, true);
   assert.equal(loadCode(a.storage), CODE);
   await a.commit(rank(a.state));
   assert.equal(a.status, 'unsaved');
-  assert.equal(a.sync.lock, null);
+  assert.equal(a.sync.hasCode, true);
+});
+
+// Lock admin
+
+test('015 AC7: Lock admin deletes the code and the expenses on the phone and returns it to read-only', async () => {
+  const { net } = await groupWithBeer();
+  const a = noCode(net);
+  await a.sync.start();
+  await a.sync.unlock(CODE);
+  assert.equal(a.state.expenses.length, 1);
+  await a.sync.lockAdmin();
+  assert.equal(a.sync.hasCode, false);
+  assert.equal(loadCode(a.storage), null);
+  assert.equal(a.state.expenses.length, 0);
+  assert.deepEqual(names(a), ['Ola', 'Per']);
+  assert.equal(a.status, 'synced');
+  assert.equal(a.notice, null);
+  assert.ok(!JSON.stringify(a.storage.data).includes('Beer'));
+  assert.ok(!(CODE_KEY in a.storage.data));
+  // It is read-only for good: a change is never sent.
+  const before = puts(net).length;
+  await a.commit(rank(a.state));
+  assert.equal(puts(net).length, before);
+  assert.equal((await serverState(net)).expenses.length, 1);
+});
+
+test('015: Lock admin waits for a save in flight, and the server keeps that save', async () => {
+  const { net, admin } = await groupWithBeer();
+  const saving = admin.commit(rank(admin.state));
+  const locking = admin.sync.lockAdmin();
+  await Promise.all([saving, locking]);
+  assert.equal((await serverState(net)).rankings.length, 1);
+  assert.equal(admin.sync.hasCode, false);
+  assert.equal(admin.state.expenses.length, 0);
+});
+
+test('015: after Lock admin the same code unlocks again, with the expenses', async () => {
+  const { net } = await groupWithBeer();
+  const a = phone(net);
+  await a.sync.start();
+  assert.equal(a.state.expenses.length, 1);
+  await a.sync.lockAdmin();
+  assert.equal(await a.sync.unlock(CODE), 'ok');
+  assert.equal(a.state.expenses.length, 1);
+  assert.equal(loadCode(a.storage), CODE);
 });
 
 // The code changed on the server
 
 async function twoPhones() {
   const net = network();
-  const a = phone(net, { state: ola() });
+  const a = phone(net, { state: withBeer(ola()) });
   await a.sync.start();
   const b = phone(net);
   await b.sync.start();
   return { net, a, b };
 }
 
-test('AC15: after the code changed, Refresh locks the phone, deletes the code and keeps the hidden data', async () => {
+test('015 AC8: after the code changed, Refresh returns the phone to read-only with the notice, and deletes the code and the expenses', async () => {
   const { net, b } = await twoPhones();
+  assert.equal(b.state.expenses.length, 1);
   net.passcode = '654321';
   await b.sync.refresh();
-  assert.deepEqual(lastChange(b), { status: 'locked', lock: 'changed' });
-  assert.equal(loadCode(b.storage), null);
-  assert.deepEqual(loadState(b.storage), b.state); // cached data stays, hidden by the page
-  assert.deepEqual(loadSyncMeta(b.storage), { rev: 1, dirty: false });
   assert.equal(b.sync.hasCode, false);
+  assert.ok(noticed(b, 'code-changed'));
+  assert.equal(b.status, 'synced');
+  assert.equal(loadCode(b.storage), null);
+  assert.equal(b.state.expenses.length, 0);
+  assert.deepEqual(names(b), ['Ola', 'Per']); // the public data, loaded again
+  assert.ok(!JSON.stringify(b.storage.data).includes('Beer'));
+  assert.ok(!(CODE_KEY in b.storage.data));
+  assert.deepEqual(loadSyncMeta(b.storage), { rev: 1, dirty: false });
 });
 
-test('AC15: opening the app with a stored code that is now wrong gives the same lock', async () => {
+test('015 AC8: opening the app with a stored code that is now wrong gives the same result', async () => {
   const { net, b } = await twoPhones();
   net.passcode = '654321';
   const reopened = phone(net, { state: loadState(b.storage), storage: b.storage });
   await reopened.sync.start();
-  assert.deepEqual(lastChange(reopened), { status: 'locked', lock: 'changed' });
+  assert.equal(reopened.sync.hasCode, false);
+  assert.ok(noticed(reopened, 'code-changed'));
+  assert.equal(reopened.state.expenses.length, 0);
 });
 
-test('AC17: the new code unlocks the phone and shows the same data as the server', async () => {
+test('015: the new code unlocks the phone and shows the same data as the server, with the expenses', async () => {
   const { net, a, b } = await twoPhones();
   net.passcode = '654321';
   await b.sync.refresh();
   assert.equal(await b.sync.unlock(CODE), 'wrong');
   assert.equal(await b.sync.unlock('654321'), 'ok');
   assert.equal(b.status, 'synced');
-  assert.equal(b.sync.lock, null);
+  assert.equal(b.sync.hasCode, true);
   assert.equal(loadCode(b.storage), '654321');
-  assert.deepEqual(b.state, JSON.parse((await net.store.read()).stateText));
+  assert.deepEqual(b.state, await serverState(net));
   assert.deepEqual(names(b), names(a));
 });
 
-test('AC16 (owner answer): a change made after the code changed is refused, kept, and saved after the new code', async () => {
+test('015: a change made after the code changed is refused and lost; it is not saved after the new code, and nothing is sent as a public copy', async () => {
   const { net, a } = await twoPhones();
   net.passcode = '654321';
   await a.commit(rank(a.state));
-  assert.deepEqual(lastChange(a), { status: 'locked', lock: 'changed' });
+  assert.equal(a.sync.hasCode, false);
+  assert.ok(noticed(a, 'code-changed'));
   assert.equal(loadCode(a.storage), null);
-  assert.equal(loadSyncMeta(a.storage).dirty, true);
-  assert.equal((JSON.parse((await net.store.read()).stateText)).rankings.length, 0); // not saved
+  assert.equal(a.state.expenses.length, 0);
+  assert.equal((await serverState(net)).rankings.length, 0);
   assert.equal(await a.sync.unlock('654321'), 'ok');
-  assert.equal(a.status, 'synced');
-  assert.equal(a.notice, null);
-  assert.equal(total(a), 4);
-  assert.equal(JSON.parse((await net.store.read()).stateText).rankings.length, 1); // saved after the code
-  assert.deepEqual(loadSyncMeta(a.storage), { rev: 2, dirty: false });
+  assert.equal(a.notice, null); // no conflict notice: the lost change is not retried
+  assert.equal(total(a), 0);
+  const server = await serverState(net);
+  assert.equal(server.rankings.length, 0);
+  assert.equal(server.expenses.length, 1);
+  assert.deepEqual(loadSyncMeta(a.storage), { rev: 1, dirty: false });
 });
 
-test('a change kept across a code change meets the normal conflict when someone else saved first', async () => {
-  const { net, a, b } = await twoPhones();
-  net.passcode = '654321';
-  await a.commit(rank(a.state));
-  await b.sync.refresh();
-  await b.sync.unlock('654321');
-  await b.commit(rank(b.state, 'Per')); // saves first
-  assert.equal(await a.sync.unlock('654321'), 'ok');
-  assert.equal(a.notice, CONFLICT);
-  assert.equal(total(a), 2); // the newest shared data, without the kept change
-  assert.deepEqual(loadSyncMeta(a.storage), { rev: 2, dirty: false });
-});
-
-test('no save, load or retry is sent while locked; the change waits as unsaved', async () => {
+test('no save, load or retry is sent with a refused code; the phone is read-only and sends no PUT', async () => {
   const { net, a } = await twoPhones();
   net.passcode = '654321';
   await a.sync.refresh();
-  const before = net.calls.length;
-  await a.sync.refresh();
+  const before = puts(net).length;
   await a.commit(rank(a.state, 'Per'));
   await a.sync.retry();
-  assert.equal(net.calls.length, before);
-  assert.equal(loadSyncMeta(a.storage).dirty, true);
+  assert.equal(puts(net).length, before);
 });
 
-test('AC18: an offline phone with a stored code shows its data, and Refresh then locks it', async () => {
+test('AC18: an offline phone with a stored code shows its data, and Refresh then returns it to read-only', async () => {
   const { net, b } = await twoPhones();
   net.passcode = '654321';
   net.online = false;
   const reopened = phone(net, { state: loadState(b.storage), storage: b.storage });
   await reopened.sync.start();
   assert.equal(reopened.status, 'offline');
-  assert.equal(reopened.sync.lock, null);
-  assert.deepEqual(names(reopened), ['Ola', 'Per']);
+  assert.equal(reopened.sync.hasCode, true);
+  assert.equal(reopened.state.expenses.length, 1);
   net.online = true;
   await reopened.sync.refresh();
-  assert.deepEqual(lastChange(reopened), { status: 'locked', lock: 'changed' });
+  assert.equal(reopened.sync.hasCode, false);
+  assert.ok(noticed(reopened, 'code-changed'));
+  assert.equal(reopened.state.expenses.length, 0);
 });
 
 // Not set up, local-only
 
-test('AC19: with no code on the server the phone is locked as not-set-up, with no data and no local-only', async () => {
-  const net = network();
+test('015 AC10: with no code on the server a phone with no code still loads the public data; unlock says not-set-up and stores nothing', async () => {
+  const { net } = await groupWithBeer();
   net.passcode = undefined;
   const a = noCode(net, { state: build(['Kari'], []) });
   await a.sync.start();
-  assert.deepEqual(lastChange(a), { status: 'locked', lock: 'not-set-up' });
-  assert.ok(a.changes.every((c) => !c.state));
+  assert.equal(a.status, 'synced');
+  assert.deepEqual(names(a), ['Ola', 'Per']);
   assert.notEqual(a.sync.mode, 'local');
   assert.equal(await a.sync.unlock(CODE), 'not-set-up');
   assert.equal(loadCode(a.storage), null);
+  assert.equal(a.sync.hasCode, false);
 });
 
-test('AC19: a phone with a stored code keeps it while the server has none, and Retry opens it once it is set', async () => {
+test('015: a phone with a stored code keeps it while the server has none, saves nothing, and works again once it is set', async () => {
   const { net, a } = await twoPhones();
   net.passcode = '';
   await a.sync.refresh();
-  assert.deepEqual(lastChange(a), { status: 'locked', lock: 'not-set-up' });
+  assert.equal(a.status, 'offline');
+  assert.equal(a.sync.hasCode, true);
   assert.equal(loadCode(a.storage), CODE);
-  await a.sync.refresh(); // Retry, still not set up
-  assert.equal(a.sync.lock, 'not-set-up');
+  await a.commit(rank(a.state));
+  assert.equal(a.status, 'unsaved');
+  assert.equal((await serverState(net)).rankings.length, 0);
   net.passcode = CODE;
-  await a.sync.refresh();
+  await a.sync.retry();
   assert.equal(a.status, 'synced');
-  assert.equal(a.sync.lock, null);
+  assert.equal((await serverState(net)).rankings.length, 1);
 });
 
-test('AC22: 401, 429 and not-set-up never switch to local-only; 404 and 405 do, with no code screen', async () => {
+test('AC22: 401, 429 and not-set-up never switch to local-only; 404 and 405 do', async () => {
   for (const [status, body] of [[401, {}], [429, {}], [503, { error: 'not-set-up' }]]) {
     const a = noCode(network(), { state: ola(), fetchFn: async () => Response.json(body, { status }) });
     await a.sync.start();
@@ -967,11 +1097,22 @@ test('AC22: 401, 429 and not-set-up never switch to local-only; 404 and 405 do, 
   }
 });
 
-test('a stored code that a save gets 401 for locks the phone and keeps the change', async () => {
-  const a = phone(network(), { state: ola(), fetchFn: async () => Response.json({ error: 'unauthorized' }, { status: 401 }) });
+test('015: local-only keeps its data, expenses included, and a phone with no code is not cut there', async () => {
+  const a = noCode(network(), { state: withBeer(ola()), fetchFn: async () => new Response('x', { status: 404 }) });
+  await a.sync.start();
+  assert.equal(a.sync.mode, 'local');
+  assert.equal(a.state.expenses.length, 1);
+  assert.equal(loadState(a.storage).expenses.length, 1);
+});
+
+test('a stored code that a save gets 401 for returns the phone to read-only and the change is lost', async () => {
+  const net = network();
+  const a = phone(net, { state: ola(), fetchFn: async () => Response.json({ error: 'unauthorized' }, { status: 401 }) });
   await a.commit(rank(a.state));
-  assert.deepEqual(lastChange(a), { status: 'locked', lock: 'changed' });
-  assert.equal(loadSyncMeta(a.storage).dirty, true);
+  assert.equal(a.sync.hasCode, false);
+  assert.ok(noticed(a, 'code-changed'));
+  assert.equal(loadCode(a.storage), null);
+  assert.equal(loadSyncMeta(a.storage), null);
 });
 
 test('getShared and putShared map the code answers', async () => {

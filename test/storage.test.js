@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadState, loadSyncMeta, parseState, saveState, saveSyncMeta, STORAGE_KEY, SYNC_KEY } from '../app/storage.js';
+import { clearSyncMeta, loadState, loadSyncMeta, parseState, saveState, saveSyncMeta, STORAGE_KEY, SYNC_KEY } from '../app/storage.js';
 import { addExpense } from '../app/expenses.js';
 import { computeLeaderboard } from '../app/leaderboard.js';
-import { createEmptyState, STATE_VERSION } from '../app/model.js';
+import { createEmptyState, STATE_VERSION, toPublicState } from '../app/model.js';
 import { build } from './helpers.js';
 
 function fakeStorage(initial = {}) {
@@ -13,6 +13,9 @@ function fakeStorage(initial = {}) {
     getItem: (k) => (k in data ? data[k] : null),
     setItem: (k, v) => {
       data[k] = String(v);
+    },
+    removeItem: (k) => {
+      delete data[k];
     },
   };
 }
@@ -219,4 +222,22 @@ test('the sync meta never throws when storage is missing or blocked', () => {
     },
   };
   assert.equal(saveSyncMeta(storage, { rev: 1, dirty: false }), false);
+});
+
+test('toPublicState keeps players, games and rankings and drops every expense', () => {
+  const full = addExpense(valid(), { payerId: 'p-Ola', rawAmount: '120', what: 'Beer', sharerIds: ['p-Ola', 'p-Per'] }).state;
+  assert.equal(full.expenses.length, 1);
+  const open = toPublicState(full);
+  assert.deepEqual(open, { ...valid(), expenses: [] });
+  assert.ok(!JSON.stringify(open).includes('Beer'));
+  assert.equal(full.expenses.length, 1); // the input is not changed
+});
+
+test('clearSyncMeta forgets the sync record and never throws', () => {
+  const storage = fakeStorage();
+  saveSyncMeta(storage, { rev: 3, dirty: true });
+  clearSyncMeta(storage);
+  assert.equal(loadSyncMeta(storage), null);
+  assert.ok(!(SYNC_KEY in storage.data));
+  clearSyncMeta({ removeItem: () => { throw new Error('blocked'); } });
 });

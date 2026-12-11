@@ -54,19 +54,31 @@ export const SYNC = {
   newNightAllDetail: 'Clears players, games, scores and expenses for everyone',
 };
 
-// Words for the code screen (design 009). The word is "code": never password, PIN, log in or account.
+// Words for the code screen (design 009, spec 015). The word is "code": never password, PIN, log in or account.
 export const LOCK = {
-  title: 'Enter the code',
-  titleNotSetUp: 'The app has no code yet',
+  title: 'Unlock admin',
   wrong: 'Wrong code.',
   empty: 'Type the code.',
   offline: 'No connection. Try again.',
   tooMany: 'Too many tries. Wait 15 minutes and try again.',
-  changed: 'The group code has changed. Enter the new code.',
+  changed: 'The group code has changed. Unlock admin with the new code.',
   notSetUp: 'The group code is not set up on the server.',
   checking: 'Checking...',
+  cancel: 'Cancel',
   show: 'Show',
   hide: 'Hide',
+};
+
+// Words for the open view (spec 015): scores only, no code needed. Admin is the phone with the code.
+export const OPEN = {
+  viewOnly: 'View only',
+  unlockAdmin: 'Unlock admin',
+  lockAdmin: 'Lock admin',
+  lockedLive: 'Admin locked. This phone shows scores only.',
+  noPlayers: 'Nobody has been added yet.',
+  noGames: 'No games have been added yet.',
+  noPoints: 'No points yet.',
+  noRanking: 'This game has no ranking yet.',
 };
 
 // Words for deleting a player (design 008). One word everywhere: Delete.

@@ -1,6 +1,6 @@
 // Dev server for the app/ folder. Needed because ES modules do not load from file://.
 // Also serves /api/state from an in-memory store (data is lost on restart), guarded by MAD_PASSCODE like
-// on Vercel (without it the app shows "not set up"). Set MAD_LOCAL_ONLY=1 to leave the route out and check
+// on Vercel (without it the app is read-only and unlock says "not set up"). Set MAD_LOCAL_ONLY=1 to leave the route out and check
 // local-only mode. Not for production: Vercel runs api/state.js.
 
 import { createServer } from 'node:http';

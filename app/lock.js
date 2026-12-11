@@ -1,5 +1,5 @@
-// The code screen (design 009). It is a static element in index.html: this only changes text,
-// visibility and the field. DOM only; main.js decides when it shows and what the server said.
+// The code screen (design 009, spec 015): the form behind "Unlock admin". It is a static element in
+// index.html: this only changes text, visibility and the field. DOM only; main.js decides when it shows.
 
 import { LOCK } from './copy.js';
 
@@ -31,24 +31,15 @@ function setShown(shown) {
   toggle.setAttribute('aria-pressed', String(shown));
 }
 
-// reason: 'needed' (first time) | 'changed' | 'too-many' | 'not-set-up' (see createSync).
-export function showLock(reason) {
-  const notSetUp = reason === 'not-set-up';
+// Opens the code screen (the form behind "Unlock admin").
+export function showLock() {
   el('lock').hidden = false;
-  el('lock-title').textContent = notSetUp ? LOCK.titleNotSetUp : LOCK.title;
-  el('lock-hint').hidden = notSetUp;
-  el('lock-form').hidden = notSetUp;
-  el('lock-setup').hidden = !notSetUp;
-  el('lock-setup-text').textContent = LOCK.notSetUp;
-  el('lock-notice').hidden = reason !== 'changed';
-  el('lock-notice').textContent = reason === 'changed' ? LOCK.changed : '';
-  el('lock-error').hidden = true;
-  setError(reason === 'too-many' ? LOCK.tooMany : '');
+  el('lock-title').textContent = LOCK.title;
+  setError('');
   setChecking(false);
   setShown(false);
   el('lock-code').value = '';
-  (notSetUp ? el('lock-retry') : el('lock-code')).focus();
-  el('lock-retry').setAttribute('aria-disabled', 'false');
+  el('lock-code').focus();
 }
 
 // Clears the field so the typed code is not left in the page.
@@ -67,13 +58,17 @@ function shake(field) {
   field.classList.add('shake');
 }
 
-// unlock(text) returns 'ok' | 'wrong' | 'offline' | 'too-many' | 'not-set-up'. When it is 'ok' or
-// 'not-set-up', main.js has already changed the screen. retry() asks the server again.
-export function initLock({ unlock, retry }) {
+// unlock(text) returns 'ok' | 'wrong' | 'offline' | 'too-many' | 'not-set-up'. When it is 'ok', main.js has
+// already changed the screen. cancel() goes back to the open view.
+export function initLock({ unlock, cancel }) {
   const field = el('lock-code');
   field.addEventListener('input', () => setError(''));
 
   el('lock-toggle').addEventListener('click', () => setShown(field.type === 'password'));
+  el('lock-cancel').addEventListener('click', () => cancel());
+  el('lock').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') cancel();
+  });
 
   el('lock-form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -87,25 +82,19 @@ export function initLock({ unlock, retry }) {
     setError('');
     setChecking(true);
     const result = await unlock(typed);
-    if (result === 'ok' || result === 'not-set-up') return;
+    if (result === 'ok') return;
     setChecking(false);
     if (result === 'wrong') {
       setError(LOCK.wrong);
       shake(field);
     } else if (result === 'too-many') {
       setError(LOCK.tooMany);
+    } else if (result === 'not-set-up') {
+      setError(LOCK.notSetUp);
     } else {
       setError(LOCK.offline, true);
     }
     field.focus();
     field.select();
-  });
-
-  el('lock-retry').addEventListener('click', async () => {
-    const button = el('lock-retry');
-    if (button.getAttribute('aria-disabled') === 'true') return;
-    button.setAttribute('aria-disabled', 'true');
-    await retry();
-    button.setAttribute('aria-disabled', 'false');
   });
 }

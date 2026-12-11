@@ -1,9 +1,9 @@
 # Score tracker
 
 A score tracker for a night of bar games and who owes whom afterwards. Everyone in the group opens the same URL on their own phone and sees and changes the same data.
-The data is stored on a server (Upstash Redis, through one Vercel function) and is also kept in the browser's `localStorage` as an offline copy. There are no accounts. The whole group uses one shared code.
+The data is stored on a server (Upstash Redis, through one Vercel function) and is also kept in the browser's `localStorage` as an offline copy. There are no accounts. The scores are open to read; changing anything, and the expenses, need the group code.
 
-> **There is one code for everyone.** The data opens only on phones that know the group code (the Vercel variable `MAD_PASSCODE`). Everyone who has the code reads, changes and deletes the same data, including **New night**. The code is a number, so it is not strong against a determined attacker: use 8 digits and do not put anything private in the app. See [Group code](#group-code).
+> **The scoreboard is open; changes need one code for everyone.** Anyone with the URL can read the top list, the games and the players (no expenses). Only phones that know the group code (the Vercel variable `MAD_PASSCODE`) can change data or see expenses. Everyone who has the code changes and deletes the same data, including **New night**. The code is a number, so it is not strong against a determined attacker: use 8 digits and do not put anything private in the app. See [Group code](#group-code).
 
 What it does:
 
@@ -17,7 +17,13 @@ What it does:
 
 ## Group code
 
-The server refuses every read and write of the shared data without the code. A phone that does not have it shows only a code screen ("Enter the code") and no players, scores or expenses, not even the copy it saved in `localStorage` earlier. The user types the code once and taps **Unlock**; the phone remembers it after the server has accepted it. Spaces around the typed code are ignored. The code field opens a number keypad.
+**Open view (no code).** A phone with no code shows the scoreboard read-only: the top list, the games with their rankings, and the players. There is no Expenses tab and no settle-up list, and no control that changes data (no add, rename, delete, rank, New night, setup or Undo). The status bar says "View only" and has an **Unlock admin** button. The server sends the open view without expenses: `GET /api/state` with no code answers 200 with the state cut to `expenses: []`, so the expense data never leaves the server without the code. A read-only phone never sends a save.
+
+**Unlock admin.** Tap **Unlock admin** in the bar under the header image, type the group code and tap **Unlock** (**Cancel** goes back). The phone keeps the code after the server has accepted it, and the full app opens: edit controls and the Expenses tab. Spaces around the typed code are ignored. The code field opens a number keypad. The phone then loads the full data from the server and takes it as it is: a read-only phone never uploads its data, so a copy without expenses can never replace the server data, also not when the shared data is empty.
+
+**Lock admin.** An admin phone has a **Lock admin** button in the same bar. It deletes the stored code and the expenses on that phone and returns it to the open view. A change that was not saved yet is lost.
+
+The server still refuses every change (`PUT`) without the correct code, and a `GET` with a wrong code, with 401.
 
 Set it in Vercel:
 
@@ -25,9 +31,9 @@ Set it in Vercel:
 2. Add `MAD_PASSCODE` with the code as the value, for **Production** and **Preview**. **Digits only, at least 6 digits** (8 is better). The server does not check the length.
 3. **Redeploy.** Environment variables apply only to new deployments.
 
-Change it the same way (edit the value, redeploy). **Changing the code locks everyone out.** The next time a phone loads, refreshes or saves, the server refuses its old code, the phone forgets it and shows "The group code has changed. Enter the new code." A change that was not saved yet stays on the phone and is saved after the new code is entered (if someone else saved first, the normal "Someone else changed the data" message shows). The data that was already on the phone stays hidden, but it is not deleted; clear the site data in the browser to remove it.
+Change it the same way (edit the value, redeploy). **Changing the code ends admin on every phone.** The next time a phone loads, refreshes or saves, the server refuses its old code. The phone deletes the code, the expenses and the sync record, goes back to the open view and shows "The group code has changed. Unlock admin with the new code." A change that was not saved yet is lost. Everyone can still read the scores.
 
-If `MAD_PASSCODE` is missing or empty, the server refuses everything and the phones show "The group code is not set up on the server." (fail closed). A phone that is offline shows the data it saved, as before, until it reaches the server.
+If `MAD_PASSCODE` is missing or empty, the open view still works, but every change and every unlock attempt is refused (fail closed): **Unlock** says "The group code is not set up on the server." A phone that is offline shows the data it saved, as before, until it reaches the server; a read-only phone shows only its saved public data.
 
 Guessing: after 10 wrong codes from one network (IP address) within 15 minutes, the server answers 429 to that network for the rest of the 15 minutes, also for the right code, and the app says "Too many tries. Wait 15 minutes and try again." Other networks are not affected. The counter is a Redis key per address (a hash of it), with a 15 minute expiry. See `.staff/decisions/006-shared-passcode.md`.
 
@@ -37,9 +43,9 @@ Guessing: after 10 wrong codes from one network (IP address) within 15 minutes, 
 - **Saving.** Every change is saved to the group after you make it. The bar under the picture says **Shared with the group** when it is saved.
 - **Two people change at the same time.** The second save is refused. The app shows the newest data and the message "Someone else changed the data. Your last change was not saved. Please do it again." Do the change again.
 - **No connection or a failed save.** The change stays on your phone. The bar says **Not saved for the group** with a **Retry** button. If you open the app with no connection, it shows the data saved on your phone and the status "Offline – showing data saved on this phone". Tap **Refresh** when the connection is back.
-- **First time on a phone that already has data.** If nothing is shared yet, this phone's data becomes the shared data. If something is shared already, the shared data replaces the data on this phone. The two are not merged.
+- **First time on a phone that already has data.** If nothing is shared yet, the data of a phone that already has the code and some data becomes the shared data (for example after the shared data expired). If something is shared already, the shared data replaces the data on this phone. The two are not merged. A phone that has just been unlocked never uploads: its data was the open view, and it always takes what the server has.
 - **Expiry.** The shared data is deleted 60 days after the last save. Change `TTL_SECONDS` in `lib/redis-store.js` to use another period. The 50 most recent earlier states are kept for a manual restore in the Upstash data browser, with the same expiry.
-- **Local-only mode.** If the app cannot find `/api/state` (a plain static host, or `MAD_LOCAL_ONLY=1 npm start`; HTTP 404 or 405), it works as before: data stays in this browser, no code screen, and no status, Refresh or Retry shows. A refusal because of the code never switches the app to local-only.
+- **Local-only mode.** If the app cannot find `/api/state` (a plain static host, or `MAD_LOCAL_ONLY=1 npm start`; HTTP 404 or 405), it works as before: data stays in this browser, the full app shows, and no status, Refresh, Retry or Unlock/Lock admin button shows. A refusal because of the code never switches the app to local-only.
 
 ## Run
 
@@ -51,13 +57,13 @@ npm start
 
 Open `http://localhost:8080`. The terminal also prints a `http://<ip>:8080` address; open it on a phone on the same Wi-Fi. Set another port with `PORT=3000 npm start`.
 
-`npm start` also serves `/api/state` from an **in-memory store**, so two browsers or phones on the same Wi-Fi share data while the server runs. The data is lost when you stop it. It uses the same group code rule as Vercel, so give it a code:
+`npm start` also serves `/api/state` from an **in-memory store**, so two browsers or phones on the same Wi-Fi share data while the server runs. The data is lost when you stop it. It uses the same group code rule as Vercel, so give it a code (the open view works without it, but nobody can unlock admin):
 
 ```
 MAD_PASSCODE=123456 npm start
 ```
 
-Without `MAD_PASSCODE` the app shows "The group code is not set up on the server." Run `MAD_LOCAL_ONLY=1 npm start` to leave `/api/state` out and check local-only mode (no code screen).
+Without `MAD_PASSCODE` the app opens read-only and **Unlock admin** says "The group code is not set up on the server." Run `MAD_LOCAL_ONLY=1 npm start` to leave `/api/state` out and check local-only mode (full app, no admin buttons).
 
 Opening `app/index.html` directly from disk does not work, because browsers do not load ES modules from `file://`.
 
@@ -83,7 +89,7 @@ One-time setup in the Vercel dashboard:
 
 4. Set `MAD_PASSCODE` (see [Group code](#group-code)) and redeploy.
 
-The write token stays on the server. It is never in the browser code, and it must not be put in the repository. Production and Preview deployments use different keys (`mad:production:state`, `mad:preview:state`), so they do not mix. Without the 2 variables the function answers 503 and the app shows the offline status with the data on the phone. Without `MAD_PASSCODE` the function answers 503 "not set up" and the phones show the locked code screen.
+The write token stays on the server. It is never in the browser code, and it must not be put in the repository. Production and Preview deployments use different keys (`mad:production:state`, `mad:preview:state`), so they do not mix. Without the 2 variables the function answers 503 and the app shows the offline status with the data on the phone. Without `MAD_PASSCODE` the public read still works, and the function answers 503 "not set up" to every change and every unlock attempt.
 
 GitHub Pages is not used. A static host cannot run `api/state.js`; the app would then run in local-only mode.
 
@@ -97,7 +103,7 @@ app/main.js                  loads state, handles actions, saves, renders
 app/views.js, sheets.js      screens (including the ranking screen), expense sheet, confirm dialogs, undo toast
 app/swipe.js                 swipe-left rows on the Players and Games tabs
 app/syncbar.js               the Shared / Not saved / Offline bar (DOM only)
-app/lock.js                  the code screen (DOM only)
+app/lock.js                  the code screen behind Unlock admin (DOM only)
 app/sync.js                  load and save the shared data, conflicts, retry (no DOM)
 app/model.js                 state changes and input rules (pure)
 app/leaderboard.js           totals and ranking (pure)
@@ -117,6 +123,6 @@ test/                        unit tests
 
 ## Data and privacy
 
-The data (players, games, scores, expenses) is sent to this app's own `/api/state` endpoint and stored in Upstash Redis. It is not sent to any other third party. Each phone also keeps a copy in its `localStorage` under the key `mad-score-tracker`, a small record of the last known revision under `mad-score-tracker-sync`, and the group code under `mad-score-tracker-code` (after the server accepted it). The server counts wrong codes per IP address in Redis for 15 minutes (the address is hashed in the key). Clearing site data, or private browsing, removes the copy on that phone, not the shared data. If the browser blocks storage, the app keeps working and shows a banner that scores will not be remembered on this phone.
+The data (players, games, scores, expenses) is sent to this app's own `/api/state` endpoint and stored in Upstash Redis. It is not sent to any other third party. Each phone also keeps a copy in its `localStorage` under the key `mad-score-tracker`, a small record of the last known revision under `mad-score-tracker-sync`, and the group code under `mad-score-tracker-code` (only on an admin phone, after the server accepted it; Lock admin deletes it). The server counts wrong codes per IP address in Redis for 15 minutes (the address is hashed in the key). Clearing site data, or private browsing, removes the copy on that phone, not the shared data. If the browser blocks storage, the app keeps working and shows a banner that scores will not be remembered on this phone.
 
-Remember that the only protection is one shared numeric code (see the note at the top).
+Remember that the only protection for changes and expenses is one shared numeric code (see the note at the top), and that the players, games and scores are open to anyone with the URL.

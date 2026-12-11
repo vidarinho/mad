@@ -1,6 +1,6 @@
 // Vercel Function entry for /api/state. The logic lives in lib/ (Vercel makes every file in api/ a function).
-// Without the Redis environment variables the endpoint answers 503 not-configured. Without MAD_PASSCODE it
-// answers 503 not-set-up and shows no data (decision 006).
+// Without the Redis environment variables the endpoint answers 503 not-configured. Without MAD_PASSCODE the public
+// read (scores, no expenses) still works and every other request answers 503 not-set-up (decision 006, spec 015).
 
 import { handleState } from '../lib/state-api.js';
 import { redisLimiter, redisStore } from '../lib/redis-store.js';
